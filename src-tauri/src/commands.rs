@@ -173,12 +173,13 @@ pub fn pin_action_window(app: AppHandle, pinned: bool) {
 }
 
 #[tauri::command]
-pub async fn close_action_window(app: AppHandle, state: State<'_, AppState>) {
+pub async fn close_action_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     *state.pending_action.lock() = None;
     if let Some(win) = app.get_webview_window("action") {
         let _ = win.destroy();
     }
     trim_process_memory();
+    Ok(())
 }
 
 #[tauri::command]
