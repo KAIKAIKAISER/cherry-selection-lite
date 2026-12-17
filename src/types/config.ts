@@ -18,6 +18,7 @@ export interface SelectionSettings {
   enabled: boolean
   triggerMode: 'selected' | 'ctrlkey' | 'shortcut'
   shortcut: string
+  ctrlLongPressMs?: number
   compact: boolean
   autoClose: boolean
   autoPin: boolean

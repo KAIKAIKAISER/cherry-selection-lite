@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
+  ArrowLeftRight,
   ArrowRight,
   Check,
   ChevronDown,
@@ -362,6 +363,14 @@ export const ActionWindow: FC = () => {
     }
   }
 
+  const handleSwapLang = () => {
+    if (!config) return
+    const pref = config.translate.preferredLang
+    const alt = config.translate.alterLang
+    const next = targetLang === pref ? alt : pref
+    handleTargetLangChange(next)
+  }
+
   const handleModelChange = (combined: string) => {
     const [providerId, ...rest] = combined.split('::')
     const modelId = rest.join('::')
@@ -411,25 +420,25 @@ export const ActionWindow: FC = () => {
   const isTranslate = action?.isBuiltIn && action.actionId === 'translate'
 
   return (
-    <div className="h-screen w-screen bg-transparent p-[3px] select-none">
+    <div className="h-screen w-screen bg-transparent p-1 select-none">
       <div
         data-ui="selection.action"
         style={{ opacity: opacity / 100 }}
-        className="relative flex h-full w-full flex-col overflow-hidden rounded-lg border border-border bg-popover shadow-[0_2px_10px_rgba(0,0,0,0.12)]"
+        className="animate-fade-in relative flex h-full w-full flex-col overflow-hidden rounded-xl border border-border/90 bg-popover shadow-[0_10px_32px_rgba(0,0,0,0.18)]"
       >
         {/* Title Bar */}
         <div
           onMouseDown={startDrag}
-          className={`flex h-8 shrink-0 flex-row items-center px-2 transition-colors duration-200 ${
-            isWindowFocus ? 'bg-muted' : 'bg-secondary'
+          className={`flex h-9 shrink-0 flex-row items-center border-b border-border/60 px-2.5 transition-colors duration-200 ${
+            isWindowFocus ? 'bg-muted/80' : 'bg-secondary/70'
           }`}
         >
           {action?.icon && (
-            <div className="ml-1 flex items-center justify-center">
-              <SelectionActionIcon name={action.icon} size={14} className="text-foreground" />
+            <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
+              <SelectionActionIcon name={action.icon} size={13} />
             </div>
           )}
-          <div className="ml-2 flex-1 truncate text-[13.5px] font-medium text-foreground">
+          <div className="ml-2 flex-1 truncate text-[13px] font-semibold text-foreground">
             {action?.actionName || 'Cherry Selection Lite'}
           </div>
 
@@ -437,7 +446,7 @@ export const ActionWindow: FC = () => {
             <select
               value={`${effectiveModel.provider.id}::${effectiveModel.modelId}`}
               onChange={(e) => handleModelChange(e.target.value)}
-              className="mr-2 max-w-[155px] cursor-pointer truncate rounded border border-border bg-background/70 px-1.5 py-0.5 text-[11px] text-muted-foreground outline-none hover:text-foreground"
+              className="mr-1.5 max-w-[155px] cursor-pointer truncate rounded-md border border-border bg-card/85 px-2 py-0.5 text-[11px] font-medium text-muted-foreground outline-none hover:text-foreground"
             >
               {enabledModels.map((item) => (
                 <option key={`${item.provider.id}::${item.modelId}`} value={`${item.provider.id}::${item.modelId}`}>
@@ -447,14 +456,14 @@ export const ActionWindow: FC = () => {
             </select>
           )}
 
-          <div className="relative flex items-center gap-1">
+          <div className="relative flex items-center gap-0.5">
             {!isTranslate && (
               <button
                 type="button"
                 onClick={handleToggleWebSearch}
                 title={webSearchEnabled ? t('window.webSearchOn') : t('window.webSearchOff')}
-                className={`flex size-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground ${
-                  webSearchEnabled ? 'bg-accent text-primary' : 'text-muted-foreground'
+                className={`flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground ${
+                  webSearchEnabled ? 'bg-primary/15 text-primary' : 'text-muted-foreground'
                 }`}
               >
                 <Globe size={13} />
@@ -465,7 +474,7 @@ export const ActionWindow: FC = () => {
               type="button"
               onClick={handleTogglePin}
               title={isPinned ? t('window.pinned') : t('window.pin')}
-              className={`flex size-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground ${
+              className={`flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground ${
                 isPinned ? 'bg-accent text-primary' : 'text-muted-foreground'
               }`}
             >
@@ -476,7 +485,7 @@ export const ActionWindow: FC = () => {
               type="button"
               onClick={() => setShowOpacitySlider((v) => !v)}
               title={t('window.opacity')}
-              className={`flex size-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground ${
+              className={`flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground ${
                 showOpacitySlider ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
               }`}
             >
@@ -484,7 +493,7 @@ export const ActionWindow: FC = () => {
             </button>
 
             {showOpacitySlider && (
-              <div className="absolute top-full right-10 z-50 mt-1.5 flex h-28 flex-col items-center justify-between rounded-md border border-border bg-popover px-2.5 py-2 shadow-lg">
+              <div className="animate-fade-in absolute top-full right-10 z-50 mt-1.5 flex h-28 flex-col items-center justify-between rounded-xl border border-border bg-popover px-2.5 py-2 shadow-xl">
                 <input
                   type="range"
                   min={25}
@@ -493,7 +502,7 @@ export const ActionWindow: FC = () => {
                   onChange={(e) => setOpacity(Number(e.target.value))}
                   className="h-16 w-2 cursor-pointer accent-primary [writing-mode:vertical-lr] [direction:rtl]"
                 />
-                <span className="text-[10px] text-muted-foreground">{opacity}%</span>
+                <span className="font-mono text-[10px] text-muted-foreground">{opacity}%</span>
               </div>
             )}
 
@@ -501,7 +510,7 @@ export const ActionWindow: FC = () => {
               type="button"
               onClick={() => void invoke('minimize_action_window')}
               title={t('window.minimize')}
-              className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+              className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
             >
               <Minus size={14} />
             </button>
@@ -510,7 +519,7 @@ export const ActionWindow: FC = () => {
               type="button"
               onClick={handleClose}
               title={t('window.close')}
-              className="flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+              className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
             >
               <X size={14} />
             </button>
@@ -520,17 +529,29 @@ export const ActionWindow: FC = () => {
         {/* Main Scroll Content */}
         <div
           ref={scrollRef}
-          className="relative flex flex-1 flex-col overflow-y-auto px-4 pt-3 pb-14 text-sm select-text"
+          className="relative flex flex-1 flex-col overflow-y-auto px-4 pt-3.5 pb-14 text-sm select-text"
         >
           {/* Translate Language Bar */}
           {isTranslate && (
-            <div className="mb-3 flex items-center justify-between rounded-lg border border-border bg-muted/40 px-3 py-1.5">
-              <span className="text-xs text-muted-foreground">{t('window.sourceLang')}</span>
-              <ArrowRight size={14} className="text-muted-foreground" />
+            <div className="mb-3 flex items-center justify-between rounded-xl border border-border bg-muted/45 px-3 py-1.5">
+              <span className="rounded-md bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                {t('window.sourceLang')}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <ArrowRight size={13} className="text-muted-foreground" />
+                <button
+                  type="button"
+                  onClick={handleSwapLang}
+                  title={t('window.swapLang')}
+                  className="flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <ArrowLeftRight size={11} />
+                </button>
+              </div>
               <select
                 value={targetLang}
                 onChange={(e) => handleTargetLangChange(e.target.value)}
-                className="cursor-pointer rounded bg-transparent px-1.5 py-0.5 text-xs font-medium text-foreground outline-none hover:bg-accent"
+                className="cursor-pointer rounded-md bg-background/70 px-2 py-0.5 text-xs font-medium text-foreground outline-none hover:bg-accent"
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code} className="bg-popover text-popover-foreground">
@@ -543,21 +564,21 @@ export const ActionWindow: FC = () => {
 
           {/* Original Text Collapsible */}
           {action?.selectedText && (
-            <div className="mb-2 flex w-full flex-col">
+            <div className="mb-2.5 flex w-full flex-col">
               <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={() => setShowOriginal((v) => !v)}
-                  className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 >
                   <span>{showOriginal ? t('window.originalHide') : t('window.originalShow')}</span>
                   <ChevronDown size={13} className={`transition-transform ${showOriginal ? 'rotate-180' : ''}`} />
                 </button>
               </div>
               {showOriginal && (
-                <div className="mt-1.5 rounded-md border border-border/60 bg-muted/60 p-2.5 text-xs break-words whitespace-pre-wrap text-muted-foreground">
+                <div className="animate-fade-in mt-1.5 rounded-xl border border-border/70 bg-muted/50 p-3 text-xs break-words whitespace-pre-wrap text-muted-foreground">
                   {action.selectedText}
-                  <div className="mt-1.5 flex justify-end">
+                  <div className="mt-2 flex justify-end">
                     <button
                       type="button"
                       onClick={() => {
@@ -566,7 +587,7 @@ export const ActionWindow: FC = () => {
                           setTimeout(() => setOriginalCopied(false), 1500)
                         })
                       }}
-                      className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-accent hover:text-foreground"
+                      className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] hover:bg-accent hover:text-foreground"
                     >
                       {originalCopied ? <Check size={12} className="text-primary" /> : <Copy size={12} />}
                       <span>{t('window.originalCopy')}</span>
@@ -579,9 +600,13 @@ export const ActionWindow: FC = () => {
 
           {/* Streaming / Result Body */}
           {isLoading && !streamText && !streamReasoning && (
-            <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-muted/30 px-3.5 py-3 text-xs text-muted-foreground">
               <Loader2 size={15} className="animate-spin text-primary" />
-              <span>...</span>
+              <span>
+                {webSearchEnabled && !isTranslate
+                  ? t('window.searchingStreaming')
+                  : t('window.thinkingStreaming')}
+              </span>
             </div>
           )}
 
@@ -595,13 +620,13 @@ export const ActionWindow: FC = () => {
 
           {/* Error Banner */}
           {errorMsg === 'NO_MODEL' && (
-            <div className="mt-3 rounded-lg border border-border bg-muted/60 p-4 text-center">
+            <div className="mt-3 rounded-xl border border-border bg-muted/60 p-4 text-center">
               <p className="text-sm font-medium text-foreground">{t('window.noModelTitle')}</p>
               <p className="mt-1 text-xs text-muted-foreground">{t('window.noModelDesc')}</p>
               <button
                 type="button"
                 onClick={() => void invoke('show_settings_window')}
-                className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
               >
                 <Settings size={13} />
                 <span>{t('window.openSettings')}</span>
@@ -610,14 +635,14 @@ export const ActionWindow: FC = () => {
           )}
 
           {errorMsg && errorMsg !== 'NO_MODEL' && (
-            <div className="mt-3 rounded-md border border-error-border bg-error-subtle px-3 py-2 text-[13px] break-all text-error-subtle-foreground">
+            <div className="mt-3 rounded-xl border border-error-border bg-error-subtle px-3.5 py-2.5 text-[13px] break-all text-error-subtle-foreground">
               {errorMsg}
             </div>
           )}
 
           {/* Follow-up Input (General Mode when finished) */}
           {!isTranslate && !isLoading && streamText && (
-            <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5">
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-xs transition-colors focus-within:border-primary/60">
               <input
                 type="text"
                 value={followUpInput}
@@ -632,7 +657,7 @@ export const ActionWindow: FC = () => {
                 type="button"
                 onClick={handleSendFollowUp}
                 disabled={!followUpInput.trim()}
-                className="flex size-6 cursor-pointer items-center justify-center rounded bg-primary text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex size-6 cursor-pointer items-center justify-center rounded-lg bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Send size={12} />
               </button>
@@ -642,7 +667,7 @@ export const ActionWindow: FC = () => {
 
         {/* Copy Toast */}
         {toastMsg && (
-          <div className="pointer-events-none absolute bottom-12 left-1/2 z-40 -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-1 text-xs font-medium text-foreground shadow-md">
+          <div className="animate-fade-in pointer-events-none absolute bottom-12 left-1/2 z-40 -translate-x-1/2 rounded-full border border-border bg-popover px-3.5 py-1 text-xs font-medium text-foreground shadow-md">
             {toastMsg}
           </div>
         )}

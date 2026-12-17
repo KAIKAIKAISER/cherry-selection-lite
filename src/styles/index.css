@@ -15,6 +15,7 @@
   --cs-warning: oklch(0.769 0.188 70.08);
 
   --cs-background: #ffffff;
+  --cs-canvas: #f6f7f9;
   --cs-background-subtle: oklch(0 0 0 / 0.02);
   --cs-foreground: oklch(0.213 0 0);
   --cs-muted-foreground: oklch(0.556 0 0);
@@ -50,6 +51,7 @@
   --cs-error-subtle-foreground: oklch(0.808 0.114 19.571);
 
   --cs-background: oklch(0.175 0 0);
+  --cs-canvas: oklch(0.148 0 0);
   --cs-background-subtle: oklch(1 0 0 / 0.02);
   --cs-foreground: oklch(0.931 0 0);
   --cs-muted-foreground: oklch(0.708 0 0);
@@ -88,6 +90,7 @@
   --color-warning: var(--cs-warning);
 
   --color-background: var(--cs-background);
+  --color-canvas: var(--cs-canvas);
   --color-background-subtle: var(--cs-background-subtle);
   --color-foreground: var(--cs-foreground);
   --color-muted-foreground: var(--cs-muted-foreground);
@@ -222,4 +225,28 @@ body,
   border-radius: 4px;
   font-size: 0.88em;
   font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in-up 0.14s ease-out both;
+}
+
+.preview-dots {
+  background-image: radial-gradient(oklch(0.5 0 0 / 0.14) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.dark .preview-dots {
+  background-image: radial-gradient(oklch(1 0 0 / 0.08) 1px, transparent 1px);
 }

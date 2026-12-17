@@ -6,7 +6,7 @@ use arboard::Clipboard;
 use parking_lot::{Mutex, RwLock};
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -28,8 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, SetWindowLongW, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, GWL_EXSTYLE, HWND_TOPMOST,
     KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SWP_SHOWWINDOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 #[derive(Debug, Clone)]
@@ -37,7 +38,9 @@ enum HookEvent {
     MouseDown { x: i32, y: i32 },
     MouseRightOrMiddleDown { x: i32, y: i32 },
     MouseUp { x: i32, y: i32 },
-    CtrlPressed,
+    CtrlDown,
+    CtrlUp,
+    OtherKeyDown,
     EscapePressed,
 }
 
@@ -45,6 +48,10 @@ static HOOK_TX: OnceLock<Sender<HookEvent>> = OnceLock::new();
 static LAST_TOOLBAR_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static TOOLBAR_VISIBLE: Mutex<bool> = Mutex::new(false);
 static TOOLBAR_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static CTRL_HOLD_GEN: AtomicU64 = AtomicU64::new(0);
+static CTRL_IS_DOWN: AtomicBool = AtomicBool::new(false);
+static CTRL_COMBO_USED: AtomicBool = AtomicBool::new(false);
+static PENDING_CTRL_POS: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
 
 pub fn get_last_toolbar_pos() -> Option<(i32, i32)> {
     *LAST_TOOLBAR_POS.lock()
@@ -299,14 +306,23 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 unsafe extern "system" fn keyboard_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if ncode >= 0 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let msg = wparam.0 as u32;
-        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+        let is_injected = (kb.flags.0 & 0x10) != 0;
+        if !is_injected {
+            let msg = wparam.0 as u32;
             let vk = kb.vkCode as u16;
+            let is_ctrl = vk == VK_LCONTROL.0 || vk == VK_RCONTROL.0 || vk == VK_CONTROL.0;
             if let Some(tx) = HOOK_TX.get() {
-                if vk == VK_LCONTROL.0 || vk == VK_RCONTROL.0 || vk == VK_CONTROL.0 {
-                    let _ = tx.send(HookEvent::CtrlPressed);
-                } else if vk == VK_ESCAPE.0 {
-                    let _ = tx.send(HookEvent::EscapePressed);
+                if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                    if is_ctrl {
+                        let _ = tx.send(HookEvent::CtrlDown);
+                    } else if vk == VK_ESCAPE.0 {
+                        let _ = tx.send(HookEvent::EscapePressed);
+                        let _ = tx.send(HookEvent::OtherKeyDown);
+                    } else {
+                        let _ = tx.send(HookEvent::OtherKeyDown);
+                    }
+                } else if (msg == WM_KEYUP || msg == WM_SYSKEYUP) && is_ctrl {
+                    let _ = tx.send(HookEvent::CtrlUp);
                 }
             }
         }
@@ -325,7 +341,7 @@ pub fn start_hook_thread(app: AppHandle, config: Arc<RwLock<AppConfig>>) {
         let mut down_time: Option<Instant> = None;
         let mut last_up: Option<((i32, i32), Instant)> = None;
         let mut ignore_next_up = false;
-        let mut pending_ctrl_pos: Option<((i32, i32), Instant)> = None;
+        let mut ctrl_down_at: Option<Instant> = None;
 
         while let Ok(ev) = rx.recv() {
             match ev {
@@ -346,7 +362,7 @@ pub fn start_hook_thread(app: AppHandle, config: Arc<RwLock<AppConfig>>) {
                     if !point_in_toolbar(&app_worker, x, y) && *TOOLBAR_VISIBLE.lock() {
                         hide_toolbar(&app_worker);
                     }
-                    pending_ctrl_pos = None;
+                    *PENDING_CTRL_POS.lock() = None;
                 }
                 HookEvent::MouseUp { x, y } => {
                     if ignore_next_up {
@@ -382,9 +398,13 @@ pub fn start_hook_thread(app: AppHandle, config: Arc<RwLock<AppConfig>>) {
                         continue;
                     }
 
-                    let (enabled, mode) = {
+                    let (enabled, mode, delay_ms) = {
                         let cfg = cfg_worker.read();
-                        (cfg.selection.enabled, cfg.selection.trigger_mode.clone())
+                        (
+                            cfg.selection.enabled,
+                            cfg.selection.trigger_mode.clone(),
+                            cfg.selection.ctrl_long_press_ms.clamp(250, 2000),
+                        )
                     };
                     if !enabled {
                         continue;
@@ -395,28 +415,78 @@ pub fn start_hook_thread(app: AppHandle, config: Arc<RwLock<AppConfig>>) {
                             try_capture_and_show(&app_worker, &cfg_worker, x, y, false);
                         }
                         "ctrlkey" => {
-                            let ctrl_held = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
-                            if ctrl_held {
+                            let already_long_held = CTRL_IS_DOWN.load(Ordering::SeqCst)
+                                && !CTRL_COMBO_USED.load(Ordering::SeqCst)
+                                && ctrl_down_at
+                                    .map(|t| t.elapsed() >= Duration::from_millis(delay_ms as u64))
+                                    .unwrap_or(false);
+                            if already_long_held {
+                                *PENDING_CTRL_POS.lock() = None;
                                 try_capture_and_show(&app_worker, &cfg_worker, x, y, false);
                             } else {
-                                pending_ctrl_pos = Some(((x, y), Instant::now()));
+                                *PENDING_CTRL_POS.lock() = Some(((x, y), Instant::now()));
                             }
                         }
                         _ => {}
                     }
                 }
-                HookEvent::CtrlPressed => {
-                    let (enabled, mode) = {
+                HookEvent::CtrlDown => {
+                    // Ignore OS auto-repeat events while Ctrl is already held down
+                    if CTRL_IS_DOWN.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    CTRL_IS_DOWN.store(true, Ordering::SeqCst);
+                    CTRL_COMBO_USED.store(false, Ordering::SeqCst);
+                    ctrl_down_at = Some(Instant::now());
+                    let gen = CTRL_HOLD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+                    let (enabled, mode, delay_ms) = {
                         let cfg = cfg_worker.read();
-                        (cfg.selection.enabled, cfg.selection.trigger_mode.clone())
+                        (
+                            cfg.selection.enabled,
+                            cfg.selection.trigger_mode.clone(),
+                            cfg.selection.ctrl_long_press_ms.clamp(250, 2000),
+                        )
                     };
                     if !enabled || mode != "ctrlkey" {
                         continue;
                     }
-                    if let Some(((px, py), when)) = pending_ctrl_pos.take() {
-                        if when.elapsed() <= Duration::from_secs(3) {
-                            try_capture_and_show(&app_worker, &cfg_worker, px, py, false);
+
+                    let app_t = app_worker.clone();
+                    let cfg_t = cfg_worker.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(delay_ms as u64));
+                        if CTRL_HOLD_GEN.load(Ordering::SeqCst) != gen
+                            || !CTRL_IS_DOWN.load(Ordering::SeqCst)
+                            || CTRL_COMBO_USED.load(Ordering::SeqCst)
+                        {
+                            return;
                         }
+                        let pending = PENDING_CTRL_POS.lock().take();
+                        let (tx, ty) = match pending {
+                            Some(((px, py), when)) if when.elapsed() <= Duration::from_secs(6) => {
+                                (px, py)
+                            }
+                            _ => {
+                                let mut pt = POINT { x: 400, y: 300 };
+                                unsafe {
+                                    let _ = GetCursorPos(&mut pt);
+                                }
+                                (pt.x, pt.y)
+                            }
+                        };
+                        try_capture_and_show(&app_t, &cfg_t, tx, ty, false);
+                    });
+                }
+                HookEvent::CtrlUp => {
+                    CTRL_IS_DOWN.store(false, Ordering::SeqCst);
+                    ctrl_down_at = None;
+                    CTRL_HOLD_GEN.fetch_add(1, Ordering::SeqCst);
+                }
+                HookEvent::OtherKeyDown => {
+                    if CTRL_IS_DOWN.load(Ordering::SeqCst) {
+                        CTRL_COMBO_USED.store(true, Ordering::SeqCst);
+                        CTRL_HOLD_GEN.fetch_add(1, Ordering::SeqCst);
                     }
                 }
                 HookEvent::EscapePressed => {

@@ -102,35 +102,33 @@ export const WindowFooter: FC<WindowFooterProps> = ({
   }, [handleCopy, handleEsc, handleRegen, showBriefly])
 
   const btnClass = (enabled: boolean, active: boolean, danger = false) =>
-    `flex h-[22px] min-w-0 cursor-pointer flex-row items-center gap-1.5 overflow-hidden rounded bg-muted px-2 text-xs whitespace-nowrap text-muted-foreground transition-colors select-none ${
-      enabled ? 'opacity-100' : 'opacity-30 cursor-not-allowed'
-    } ${
-      danger
-        ? 'hover:text-error'
-        : 'hover:text-foreground'
-    } ${active ? (danger ? 'text-error' : 'text-foreground') : ''}`
+    `flex h-6 min-w-0 cursor-pointer flex-row items-center gap-1.5 overflow-hidden rounded-md px-2 text-[11.5px] whitespace-nowrap text-muted-foreground transition-colors select-none ${
+      enabled ? 'opacity-100 hover:bg-accent' : 'opacity-30 cursor-not-allowed'
+    } ${danger ? 'hover:text-error' : 'hover:text-foreground'} ${
+      active ? (danger ? 'text-error' : 'text-foreground') : ''
+    }`
 
   return (
     <div
       onMouseEnter={() => setIsContainerHovered(true)}
       onMouseLeave={() => setIsContainerHovered(false)}
-      className={`absolute bottom-2 left-1/2 z-30 flex h-8 w-[calc(100%-16px)] max-w-[460px] -translate-x-1/2 flex-row items-center justify-center rounded-lg px-2 py-1.5 backdrop-blur-sm transition-all duration-300 ${
+      className={`absolute bottom-2.5 left-1/2 z-30 flex h-8 -translate-x-1/2 flex-row items-center justify-center rounded-full border border-border/80 bg-popover/90 px-2.5 shadow-md backdrop-blur-md transition-all duration-300 ${
         isShowMe || isContainerHovered ? 'opacity-100' : 'opacity-0'
       }`}
     >
-      <div className="flex max-w-full min-w-0 flex-row items-center justify-center gap-1.5 text-xs">
+      <div className="flex max-w-full min-w-0 flex-row items-center justify-center gap-1 text-xs">
         <button type="button" onClick={handleEsc} className={btnClass(isWindowFocus, isEscActive, loading)}>
           {loading ? (
             <>
-              <span className="relative size-4 shrink-0">
-                <Pause size={12} className="absolute top-0.5 left-0.5 text-error" />
-                <Loader2 size={16} className="absolute top-0 left-0 animate-spin text-error" />
+              <span className="relative size-3.5 shrink-0">
+                <Pause size={10} className="absolute top-[2px] left-[2px] text-error" />
+                <Loader2 size={14} className="absolute top-0 left-0 animate-spin text-error" />
               </span>
               <span className="truncate">{t('window.escStop')}</span>
             </>
           ) : (
             <>
-              <CircleX size={14} className="shrink-0" />
+              <CircleX size={13} className="shrink-0" />
               <span className="truncate">{t('window.escClose')}</span>
             </>
           )}
@@ -143,7 +141,7 @@ export const WindowFooter: FC<WindowFooterProps> = ({
             onClick={handleRegen}
             className={btnClass(isWindowFocus && !loading, isRegenActive)}
           >
-            <RotateCw size={13} className="shrink-0" />
+            <RotateCw size={12} className="shrink-0" />
             <span className="truncate">{t('window.rRegenerate')}</span>
           </button>
         )}
@@ -154,7 +152,7 @@ export const WindowFooter: FC<WindowFooterProps> = ({
           onClick={handleCopy}
           className={btnClass(isWindowFocus && Boolean(content) && !loading, isCopyActive)}
         >
-          <Copy size={13} className="shrink-0" />
+          <Copy size={12} className="shrink-0" />
           <span className="truncate">{t('window.cCopy')}</span>
         </button>
 

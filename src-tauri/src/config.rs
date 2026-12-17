@@ -23,12 +23,18 @@ pub struct SelectionActionItem {
     pub model: Option<ModelSelection>,
 }
 
+fn default_ctrl_long_press_ms() -> u32 {
+    600
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionSettings {
     pub enabled: bool,
     pub trigger_mode: String, // "selected" | "ctrlkey" | "shortcut"
     pub shortcut: String,
+    #[serde(default = "default_ctrl_long_press_ms")]
+    pub ctrl_long_press_ms: u32,
     pub compact: bool,
     pub auto_close: bool,
     pub auto_pin: bool,
@@ -107,6 +113,7 @@ impl Default for AppConfig {
                 enabled: true,
                 trigger_mode: "selected".to_string(),
                 shortcut: "Alt+S".to_string(),
+                ctrl_long_press_ms: 600,
                 compact: false,
                 auto_close: false,
                 auto_pin: false,
