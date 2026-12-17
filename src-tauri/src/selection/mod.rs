@@ -3,11 +3,11 @@ mod win_hook;
 
 use crate::config::AppConfig;
 use parking_lot::RwLock;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::AppHandle;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolbarShowPayload {
     pub text: String,
@@ -16,7 +16,7 @@ pub struct ToolbarShowPayload {
     pub y: i32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionTriggerPayload {
     pub session_id: String,
