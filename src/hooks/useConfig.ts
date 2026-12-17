@@ -70,19 +70,28 @@ export function useConfig() {
 export function resolveEffectiveModel(
   config: AppConfig,
   preferred?: ModelSelection
-): { provider: ProviderConfig; modelId: string } | null {
+): { provider: ProviderConfig; modelId: string; enableWebSearch: boolean } | null {
   const candidates = [preferred, config.selection.defaultModel].filter(Boolean) as ModelSelection[]
 
   for (const sel of candidates) {
     const p = config.providers.find((item) => item.id === sel.providerId && item.enabled)
     if (p && (p.apiKey.trim() || p.id === 'ollama')) {
-      return { provider: p, modelId: sel.modelId }
+      const m = p.models.find((item) => item.id === sel.modelId)
+      return {
+        provider: p,
+        modelId: sel.modelId,
+        enableWebSearch: Boolean(m?.enableWebSearch),
+      }
     }
   }
 
   for (const p of config.providers) {
     if (p.enabled && (p.apiKey.trim() || p.id === 'ollama') && p.models.length > 0) {
-      return { provider: p, modelId: p.models[0].id }
+      return {
+        provider: p,
+        modelId: p.models[0].id,
+        enableWebSearch: Boolean(p.models[0].enableWebSearch),
+      }
     }
   }
 
@@ -91,12 +100,22 @@ export function resolveEffectiveModel(
 
 export function getAllEnabledModels(
   config: AppConfig
-): Array<{ provider: ProviderConfig; modelId: string; modelName: string }> {
-  const result: Array<{ provider: ProviderConfig; modelId: string; modelName: string }> = []
+): Array<{ provider: ProviderConfig; modelId: string; modelName: string; enableWebSearch: boolean }> {
+  const result: Array<{
+    provider: ProviderConfig
+    modelId: string
+    modelName: string
+    enableWebSearch: boolean
+  }> = []
   for (const p of config.providers) {
     if (!p.enabled) continue
     for (const m of p.models) {
-      result.push({ provider: p, modelId: m.id, modelName: m.name })
+      result.push({
+        provider: p,
+        modelId: m.id,
+        modelName: m.name,
+        enableWebSearch: Boolean(m.enableWebSearch),
+      })
     }
   }
   return result

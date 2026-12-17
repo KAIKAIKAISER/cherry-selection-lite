@@ -1,6 +1,6 @@
 import { ClipboardCheck, ClipboardCopy, ClipboardX } from 'lucide-react'
-import type { FC, MouseEvent, Ref } from 'react'
-import { memo } from 'react'
+import type { FC, MouseEvent, PointerEvent, Ref } from 'react'
+import { memo, useRef } from 'react'
 import AppLogo from '@/assets/logo.png'
 import { SelectionActionIcon } from '@/components/SelectionActionIcon'
 import type { TranslationKey } from '@/i18n'
@@ -34,6 +34,7 @@ export const SelectionToolbarView: FC<SelectionToolbarViewProps> = memo(
     containerRef,
   }) => {
     const enabledItems = actionItems.filter((a) => a.enabled)
+    const pressedActionIdRef = useRef<string | null>(null)
 
     const renderCopyIcon = () => {
       const shouldShowStatus = copyIconStatus !== 'normal'
@@ -70,6 +71,20 @@ export const SelectionToolbarView: FC<SelectionToolbarViewProps> = memo(
       }
     }
 
+    const handleButtonPointerDown = (e: PointerEvent<HTMLButtonElement>, actionId: string) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      pressedActionIdRef.current = actionId
+    }
+
+    const handleButtonPointerUp = (e: PointerEvent<HTMLButtonElement>, action: SelectionActionItem) => {
+      if (e.button !== 0) return
+      if (pressedActionIdRef.current === action.id) {
+        pressedActionIdRef.current = null
+        handleAction(action)
+      }
+    }
+
     return (
       <div
         ref={containerRef}
@@ -94,7 +109,19 @@ export const SelectionToolbarView: FC<SelectionToolbarViewProps> = memo(
                 key={action.id}
                 tabIndex={-1}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleAction(action)}
+                onPointerDown={(e) => handleButtonPointerDown(e, action.id)}
+                onPointerUp={(e) => handleButtonPointerUp(e, action)}
+                onPointerLeave={() => {
+                  if (pressedActionIdRef.current === action.id) {
+                    pressedActionIdRef.current = null
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    handleAction(action)
+                  }
+                }}
                 title={isCompact ? displayName : undefined}
                 aria-label={displayName}
                 className="group m-0 flex h-full cursor-pointer flex-row items-center justify-center gap-1 rounded-none border-0 bg-transparent px-2 py-0 shadow-none transition-colors duration-100 hover:bg-accent last:rounded-r-[10px] last:py-0 last:pr-3 last:pl-2"

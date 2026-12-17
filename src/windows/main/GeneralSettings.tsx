@@ -111,7 +111,7 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
       <div className="rounded-xl border border-border bg-muted/30 p-4">
         <div className="text-sm font-medium text-foreground">{t('general.about')}</div>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('general.aboutDesc')}</p>
-        <div className="mt-2 text-[11px] text-muted-foreground">v0.2.0 · Rust + Tauri v2</div>
+        <div className="mt-2 text-[11px] text-muted-foreground">v0.2.1 · Rust + Tauri v2</div>
       </div>
     </div>
   )

@@ -84,7 +84,7 @@ pub fn trigger_selection_capture(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn open_test_toolbar(app: AppHandle, text: Option<String>) {
+pub async fn open_test_toolbar(app: AppHandle, text: Option<String>) {
     let sample = text.unwrap_or_else(|| {
         "Cherry Selection Lite is a lightweight AI selection assistant powered by Rust and Tauri."
             .to_string()
@@ -127,7 +127,7 @@ pub fn get_detected_system_proxy() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn open_action_window(
+pub async fn open_action_window(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: ActionTriggerPayload,
@@ -173,7 +173,7 @@ pub fn pin_action_window(app: AppHandle, pinned: bool) {
 }
 
 #[tauri::command]
-pub fn close_action_window(app: AppHandle, state: State<'_, AppState>) {
+pub async fn close_action_window(app: AppHandle, state: State<'_, AppState>) {
     *state.pending_action.lock() = None;
     if let Some(win) = app.get_webview_window("action") {
         let _ = win.destroy();
@@ -215,7 +215,7 @@ pub fn copy_to_clipboard(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn show_settings_window(app: AppHandle) {
+pub async fn show_settings_window(app: AppHandle) {
     open_or_focus_main_window(&app);
 }
 
@@ -227,6 +227,8 @@ pub struct StreamRequest {
     pub model_id: String,
     pub system_prompt: Option<String>,
     pub messages: Vec<ChatMessage>,
+    #[serde(default)]
+    pub enable_web_search: bool,
 }
 
 #[tauri::command]
@@ -256,6 +258,7 @@ pub async fn start_llm_stream(
             request.system_prompt,
             request.messages,
             proxy_url,
+            request.enable_web_search,
         )
         .await;
         llm_mgr.remove(&session_id);

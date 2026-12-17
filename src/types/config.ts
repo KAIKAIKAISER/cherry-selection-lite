@@ -49,6 +49,7 @@ export interface TranslateSettings {
 export interface ModelConfig {
   id: string
   name: string
+  enableWebSearch?: boolean
 }
 
 export type ProviderType = 'openai' | 'anthropic' | 'gemini'

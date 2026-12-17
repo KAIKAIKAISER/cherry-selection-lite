@@ -314,6 +314,122 @@ fn format_http_error(status: reqwest::StatusCode, text: &str, provider_type: &st
     base
 }
 
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn unescape_xml(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find(&close)? + start;
+    let raw = block[start..end]
+        .trim()
+        .trim_start_matches("<![CDATA[")
+        .trim_end_matches("]]>");
+    Some(unescape_xml(raw))
+}
+
+async fn fetch_web_search_context(client: &Client, query: &str) -> Option<String> {
+    let clean_query: String = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect();
+    if clean_query.trim().is_empty() {
+        return None;
+    }
+    let url = format!(
+        "https://www.bing.com/search?format=rss&q={}",
+        percent_encode(&clean_query)
+    );
+    let resp = tokio::time::timeout(
+        Duration::from_secs(8),
+        client
+            .get(&url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            )
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let xml = resp.text().await.ok()?;
+    let mut results = Vec::new();
+    let mut rest = xml.as_str();
+    while let Some(start) = rest.find("<item>") {
+        let after_start = &rest[start + 6..];
+        let Some(end) = after_start.find("</item>") else {
+            break;
+        };
+        let item_block = &after_start[..end];
+        let title = extract_xml_tag(item_block, "title").unwrap_or_default();
+        let link = extract_xml_tag(item_block, "link").unwrap_or_default();
+        let desc = extract_xml_tag(item_block, "description").unwrap_or_default();
+        if !title.is_empty() && !link.is_empty() {
+            results.push(format!(
+                "{}. **{}**\n   URL: {}\n   Snippet: {}",
+                results.len() + 1,
+                title,
+                link,
+                desc
+            ));
+        }
+        if results.len() >= 5 {
+            break;
+        }
+        rest = &after_start[end + 7..];
+    }
+    if results.is_empty() {
+        None
+    } else {
+        Some(results.join("\n\n"))
+    }
+}
+
+fn extract_gemini_grounding_sources(val: &Value, sources: &mut Vec<(String, String)>) {
+    if let Some(chunks) = val
+        .pointer("/candidates/0/groundingMetadata/groundingChunks")
+        .and_then(|v| v.as_array())
+    {
+        for c in chunks {
+            if let Some(web) = c.get("web") {
+                let uri = web.get("uri").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let title = web.get("title").and_then(|v| v.as_str()).unwrap_or(uri).trim();
+                if !uri.is_empty() && !sources.iter().any(|(_, u)| u == uri) {
+                    sources.push((title.to_string(), uri.to_string()));
+                }
+            }
+        }
+    }
+}
+
 pub async fn stream_chat(
     app: AppHandle,
     session_id: String,
@@ -322,6 +438,7 @@ pub async fn stream_chat(
     system_prompt: Option<String>,
     messages: Vec<ChatMessage>,
     proxy_url: String,
+    enable_web_search: bool,
 ) {
     let res = run_stream(
         &app,
@@ -331,6 +448,7 @@ pub async fn stream_chat(
         system_prompt.as_deref(),
         &messages,
         &proxy_url,
+        enable_web_search,
     )
     .await;
 
@@ -362,11 +480,33 @@ async fn run_stream(
     system_prompt: Option<&str>,
     messages: &[ChatMessage],
     proxy_url: &str,
+    enable_web_search: bool,
 ) -> Result<(), String> {
     ensure_api_key_if_needed(provider)?;
     let client = build_http_client(proxy_url)?;
     let ptype = provider.provider_type.as_str();
     let api_key = provider.api_key.trim();
+
+    let is_openrouter = provider.api_host.to_ascii_lowercase().contains("openrouter.ai");
+    let is_openai_search_preview = model_id.to_ascii_lowercase().contains("search-preview");
+    let needs_bing_grounding =
+        enable_web_search && ptype != "anthropic" && ptype != "gemini" && !is_openrouter && !is_openai_search_preview;
+
+    let mut effective_system = system_prompt.unwrap_or("").to_string();
+    if needs_bing_grounding {
+        if let Some(last_user) = messages.iter().rev().find(|m| m.role == "user") {
+            if let Some(web_ctx) = fetch_web_search_context(&client, &last_user.content).await {
+                let addendum = format!(
+                    "Web search is enabled. Use the following live web search results to supplement and verify your answer, and cite relevant source URLs in Markdown when helpful:\n\n{web_ctx}"
+                );
+                if effective_system.trim().is_empty() {
+                    effective_system = addendum;
+                } else {
+                    effective_system = format!("{effective_system}\n\n{addendum}");
+                }
+            }
+        }
+    }
 
     let response = match ptype {
         "anthropic" => {
@@ -377,10 +517,15 @@ async fn run_stream(
                 "stream": true,
                 "messages": messages,
             });
-            if let Some(sys) = system_prompt {
-                if !sys.trim().is_empty() {
-                    body["system"] = json!(sys);
-                }
+            if !effective_system.trim().is_empty() {
+                body["system"] = json!(effective_system);
+            }
+            if enable_web_search {
+                body["tools"] = json!([{
+                    "type": "web_search_20250305",
+                    "name": "web_search",
+                    "max_uses": 5
+                }]);
             }
             client
                 .post(&url)
@@ -405,12 +550,13 @@ async fn run_stream(
                 })
                 .collect();
             let mut body = json!({ "contents": contents });
-            if let Some(sys) = system_prompt {
-                if !sys.trim().is_empty() {
-                    body["systemInstruction"] = json!({
-                        "parts": [{ "text": sys }]
-                    });
-                }
+            if !effective_system.trim().is_empty() {
+                body["systemInstruction"] = json!({
+                    "parts": [{ "text": effective_system }]
+                });
+            }
+            if enable_web_search {
+                body["tools"] = json!([{ "google_search": {} }]);
             }
             client
                 .post(&url)
@@ -424,19 +570,24 @@ async fn run_stream(
         _ => {
             let url = resolve_openai_url(&provider.api_host, "/chat/completions");
             let mut full_msgs = Vec::new();
-            if let Some(sys) = system_prompt {
-                if !sys.trim().is_empty() {
-                    full_msgs.push(json!({ "role": "system", "content": sys }));
-                }
+            if !effective_system.trim().is_empty() {
+                full_msgs.push(json!({ "role": "system", "content": effective_system }));
             }
             for m in messages {
                 full_msgs.push(json!({ "role": m.role, "content": m.content }));
             }
-            let body = json!({
+            let mut body = json!({
                 "model": model_id,
                 "messages": full_msgs,
                 "stream": true,
             });
+            if enable_web_search {
+                if is_openrouter {
+                    body["plugins"] = json!([{ "id": "web" }]);
+                } else if is_openai_search_preview {
+                    body["web_search_options"] = json!({});
+                }
+            }
             let mut req = client
                 .post(&url)
                 .header("content-type", "application/json")
@@ -458,6 +609,7 @@ async fn run_stream(
 
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
+    let mut gemini_sources: Vec<(String, String)> = Vec::new();
 
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| format!("Stream read error: {e}"))?;
@@ -476,10 +628,29 @@ async fn run_stream(
             };
             let data = data.trim();
             if data == "[DONE]" {
+                if !gemini_sources.is_empty() {
+                    let footer = gemini_sources
+                        .iter()
+                        .map(|(t, u)| format!("- [{t}]({u})"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let _ = app.emit_to(
+                        "action",
+                        "llm:chunk",
+                        LlmChunkEvent {
+                            session_id: session_id.to_string(),
+                            delta: format!("\n\n---\n**Sources:**\n{footer}"),
+                            reasoning_delta: String::new(),
+                        },
+                    );
+                }
                 return Ok(());
             }
 
             if let Ok(val) = serde_json::from_str::<Value>(data) {
+                if ptype == "gemini" {
+                    extract_gemini_grounding_sources(&val, &mut gemini_sources);
+                }
                 let (delta, reasoning) = extract_delta(ptype, &val);
                 if !delta.is_empty() || !reasoning.is_empty() {
                     let _ = app.emit_to(
@@ -494,6 +665,23 @@ async fn run_stream(
                 }
             }
         }
+    }
+
+    if !gemini_sources.is_empty() {
+        let footer = gemini_sources
+            .iter()
+            .map(|(t, u)| format!("- [{t}]({u})"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = app.emit_to(
+            "action",
+            "llm:chunk",
+            LlmChunkEvent {
+                session_id: session_id.to_string(),
+                delta: format!("\n\n---\n**Sources:**\n{footer}"),
+                reasoning_delta: String::new(),
+            },
+        );
     }
 
     Ok(())
@@ -586,11 +774,13 @@ fn parse_openai_compatible_models(val: &Value) -> Vec<ModelConfig> {
                 out.push(ModelConfig {
                     id: clean_id,
                     name: display,
+                    enable_web_search: false,
                 });
             } else if let Some(s) = item.as_str() {
                 out.push(ModelConfig {
                     id: s.to_string(),
                     name: s.to_string(),
+                    enable_web_search: false,
                 });
             }
         }
@@ -636,14 +826,17 @@ pub async fn fetch_models(
                 ModelConfig {
                     id: "claude-sonnet-4-20250514".to_string(),
                     name: "Claude Sonnet 4".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "claude-3-7-sonnet-20250219".to_string(),
                     name: "Claude 3.7 Sonnet".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "claude-3-5-haiku-20241022".to_string(),
                     name: "Claude 3.5 Haiku".to_string(),
+                    enable_web_search: false,
                 },
             ])
         }
@@ -696,7 +889,11 @@ pub async fn fetch_models(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or(&id)
                                 .to_string();
-                            out.push(ModelConfig { id, name: display });
+                            out.push(ModelConfig {
+                                id,
+                                name: display,
+                                enable_web_search: false,
+                            });
                         }
                     }
                 } else {

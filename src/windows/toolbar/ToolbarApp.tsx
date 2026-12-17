@@ -72,11 +72,22 @@ export const ToolbarApp: FC = () => {
 
   const handleAction = useCallback(
     async (action: SelectionActionItem) => {
-      if (!selectedText.trim()) return
+      let text = selectedText
+      let prog = programName
+      if (!text.trim()) {
+        const pending = await invoke<ToolbarShowPayload | null>('get_pending_toolbar').catch(() => null)
+        if (pending?.text) {
+          text = pending.text
+          prog = pending.programName || prog
+          setSelectedText(text)
+          setProgramName(prog)
+        }
+      }
+      if (!text.trim()) return
 
       if (action.isBuiltIn && action.id === 'copy') {
         try {
-          await invoke('copy_to_clipboard', { text: selectedText })
+          await invoke('copy_to_clipboard', { text })
           setCopyIconStatus('success')
           setCopyIconAnimation('enter')
         } catch {
@@ -96,8 +107,12 @@ export const ToolbarApp: FC = () => {
       }
 
       if (action.isBuiltIn && action.id === 'search') {
-        const base = SEARCH_ENGINES[action.searchEngine || 'bing'] ?? SEARCH_ENGINES.bing
-        await openUrl(`${base}${encodeURIComponent(selectedText.trim())}`)
+        try {
+          const base = SEARCH_ENGINES[action.searchEngine || 'bing'] ?? SEARCH_ENGINES.bing
+          await openUrl(`${base}${encodeURIComponent(text.trim())}`)
+        } catch (err) {
+          console.error('Failed to open search URL:', err)
+        }
         await invoke('hide_toolbar')
         return
       }
@@ -109,13 +124,17 @@ export const ToolbarApp: FC = () => {
         isBuiltIn: action.isBuiltIn,
         icon: action.icon,
         prompt: action.prompt,
-        selectedText,
-        programName,
+        selectedText: text,
+        programName: prog,
         modelProviderId: action.model?.providerId,
         modelId: action.model?.modelId,
       }
 
-      await invoke('open_action_window', { payload })
+      try {
+        await invoke('open_action_window', { payload })
+      } catch (err) {
+        console.error('Failed to open action window:', err)
+      }
     },
     [programName, selectedText, t]
   )

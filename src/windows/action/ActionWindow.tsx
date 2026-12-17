@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Copy,
   Droplet,
+  Globe,
   Loader2,
   Minus,
   Pin,
@@ -100,6 +101,7 @@ export const ActionWindow: FC = () => {
 
   const [targetLang, setTargetLang] = useState('zh-CN')
   const [modelOverride, setModelOverride] = useState<ModelSelection | null>(null)
+  const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [followUpInput, setFollowUpInput] = useState('')
   const [followUpHistory, setFollowUpHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
 
@@ -141,7 +143,8 @@ export const ActionWindow: FC = () => {
       chosenTargetLang: string,
       overrideModel?: ModelSelection | null,
       history?: Array<{ role: 'user' | 'assistant'; content: string }>,
-      cfgOverride?: typeof config
+      cfgOverride?: typeof config,
+      webSearchOverride?: boolean
     ) => {
       const activeCfg = cfgOverride ?? configRef.current
       if (!activeCfg) return
@@ -159,6 +162,9 @@ export const ActionWindow: FC = () => {
         setErrorMsg('NO_MODEL')
         return
       }
+
+      const useWebSearch =
+        typeof webSearchOverride === 'boolean' ? webSearchOverride : resolved.enableWebSearch
 
       if (activeSessionRef.current) {
         void invoke('stop_llm_stream', { sessionId: activeSessionRef.current })
@@ -203,6 +209,7 @@ export const ActionWindow: FC = () => {
             modelId: resolved.modelId,
             systemPrompt,
             messages,
+            enableWebSearch: useWebSearch,
           },
         })
       } catch (err) {
@@ -236,7 +243,18 @@ export const ActionWindow: FC = () => {
         activeCfg.translate.alterLang
       )
       setTargetLang(autoTarget)
-      void runLlmSession(payload, autoTarget, null, [], activeCfg)
+
+      const initialPreferred =
+        payload.modelProviderId && payload.modelId
+          ? { providerId: payload.modelProviderId, modelId: payload.modelId }
+          : payload.actionId === 'translate'
+            ? activeCfg.selection.translateModel
+            : undefined
+      const resolvedInitial = resolveEffectiveModel(activeCfg, initialPreferred)
+      const initialWeb = Boolean(resolvedInitial?.enableWebSearch)
+      setWebSearchEnabled(initialWeb)
+
+      void runLlmSession(payload, autoTarget, null, [], activeCfg, initialWeb)
       scrollRef.current?.scrollTo({ top: 0 })
     }
 
@@ -334,13 +352,13 @@ export const ActionWindow: FC = () => {
 
   const handleRegenerate = () => {
     if (!action) return
-    void runLlmSession(action, targetLang, modelOverride, followUpHistory)
+    void runLlmSession(action, targetLang, modelOverride, followUpHistory, undefined, webSearchEnabled)
   }
 
   const handleTargetLangChange = (nextLang: string) => {
     setTargetLang(nextLang)
     if (action) {
-      void runLlmSession(action, nextLang, modelOverride, [])
+      void runLlmSession(action, nextLang, modelOverride, [], undefined, webSearchEnabled)
     }
   }
 
@@ -349,8 +367,21 @@ export const ActionWindow: FC = () => {
     const modelId = rest.join('::')
     const nextSel = { providerId, modelId }
     setModelOverride(nextSel)
+    const matched = enabledModels.find(
+      (item) => item.provider.id === providerId && item.modelId === modelId
+    )
+    const nextWeb = Boolean(matched?.enableWebSearch)
+    setWebSearchEnabled(nextWeb)
     if (action) {
-      void runLlmSession(action, targetLang, nextSel, followUpHistory)
+      void runLlmSession(action, targetLang, nextSel, followUpHistory, undefined, nextWeb)
+    }
+  }
+
+  const handleToggleWebSearch = () => {
+    const nextWeb = !webSearchEnabled
+    setWebSearchEnabled(nextWeb)
+    if (action) {
+      void runLlmSession(action, targetLang, modelOverride, followUpHistory, undefined, nextWeb)
     }
   }
 
@@ -363,7 +394,7 @@ export const ActionWindow: FC = () => {
     ]
     setFollowUpHistory(nextHistory)
     setFollowUpInput('')
-    void runLlmSession(action, targetLang, modelOverride, nextHistory)
+    void runLlmSession(action, targetLang, modelOverride, nextHistory, undefined, webSearchEnabled)
   }
 
   const showToast = (ok: boolean) => {
@@ -417,6 +448,19 @@ export const ActionWindow: FC = () => {
           )}
 
           <div className="relative flex items-center gap-1">
+            {!isTranslate && (
+              <button
+                type="button"
+                onClick={handleToggleWebSearch}
+                title={webSearchEnabled ? t('window.webSearchOn') : t('window.webSearchOff')}
+                className={`flex size-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground ${
+                  webSearchEnabled ? 'bg-accent text-primary' : 'text-muted-foreground'
+                }`}
+              >
+                <Globe size={13} />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleTogglePin}

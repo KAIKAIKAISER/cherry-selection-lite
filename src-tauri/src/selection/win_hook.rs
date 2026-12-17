@@ -69,7 +69,10 @@ fn point_in_toolbar(app: &AppHandle, x: i32, y: i32) -> bool {
     let mut rect = RECT::default();
     unsafe {
         if GetWindowRect(hwnd, &mut rect).is_ok() {
-            return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+            return x >= rect.left - 4
+                && x <= rect.right + 4
+                && y >= rect.top - 4
+                && y <= rect.bottom + 4;
         }
     }
     false

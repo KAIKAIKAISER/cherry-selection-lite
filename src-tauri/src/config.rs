@@ -61,11 +61,13 @@ pub struct TranslateSettings {
     pub alter_lang: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub enable_web_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,14 +211,17 @@ pub fn default_providers() -> Vec<ProviderConfig> {
                 ModelConfig {
                     id: "gpt-4o-mini".to_string(),
                     name: "GPT-4o mini".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "gpt-4o".to_string(),
                     name: "GPT-4o".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "o3-mini".to_string(),
                     name: "o3-mini".to_string(),
+                    enable_web_search: false,
                 },
             ],
             is_system: true,
@@ -232,10 +237,12 @@ pub fn default_providers() -> Vec<ProviderConfig> {
                 ModelConfig {
                     id: "claude-sonnet-4-20250514".to_string(),
                     name: "Claude Sonnet 4".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "claude-3-5-haiku-20241022".to_string(),
                     name: "Claude 3.5 Haiku".to_string(),
+                    enable_web_search: false,
                 },
             ],
             is_system: true,
@@ -251,10 +258,12 @@ pub fn default_providers() -> Vec<ProviderConfig> {
                 ModelConfig {
                     id: "gemini-2.5-flash".to_string(),
                     name: "Gemini 2.5 Flash".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "gemini-2.5-pro".to_string(),
                     name: "Gemini 2.5 Pro".to_string(),
+                    enable_web_search: false,
                 },
             ],
             is_system: true,
@@ -270,10 +279,12 @@ pub fn default_providers() -> Vec<ProviderConfig> {
                 ModelConfig {
                     id: "deepseek-chat".to_string(),
                     name: "DeepSeek-V3".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "deepseek-reasoner".to_string(),
                     name: "DeepSeek-R1".to_string(),
+                    enable_web_search: false,
                 },
             ],
             is_system: true,
@@ -289,10 +300,12 @@ pub fn default_providers() -> Vec<ProviderConfig> {
                 ModelConfig {
                     id: "Qwen/Qwen2.5-7B-Instruct".to_string(),
                     name: "Qwen2.5-7B-Instruct".to_string(),
+                    enable_web_search: false,
                 },
                 ModelConfig {
                     id: "deepseek-ai/DeepSeek-V3".to_string(),
                     name: "DeepSeek-V3".to_string(),
+                    enable_web_search: false,
                 },
             ],
             is_system: true,
@@ -307,6 +320,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             models: vec![ModelConfig {
                 id: "openai/gpt-4o-mini".to_string(),
                 name: "OpenAI: GPT-4o mini".to_string(),
+                enable_web_search: false,
             }],
             is_system: true,
         },
@@ -320,6 +334,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             models: vec![ModelConfig {
                 id: "qwen2.5:7b".to_string(),
                 name: "qwen2.5:7b".to_string(),
+                enable_web_search: false,
             }],
             is_system: true,
         },

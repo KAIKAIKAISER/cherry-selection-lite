@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { Check, Eye, EyeOff, Loader2, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
+import { Check, Eye, EyeOff, Globe, Loader2, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import type { FC } from 'react'
 import { useMemo, useState } from 'react'
 import { Switch } from '@/components/Switch'
@@ -369,6 +369,24 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                   className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 text-xs text-foreground"
                 >
                   <span>{m.name}</span>
+                  <button
+                    type="button"
+                    title={m.enableWebSearch ? t('providers.webSearchOn') : t('providers.webSearchOff')}
+                    onClick={() =>
+                      patchProvider(currentProvider.id, {
+                        models: currentProvider.models.map((item) =>
+                          item.id === m.id
+                            ? { ...item, enableWebSearch: !item.enableWebSearch }
+                            : item
+                        ),
+                      })
+                    }
+                    className={`cursor-pointer rounded p-0.5 transition-colors hover:bg-accent ${
+                      m.enableWebSearch ? 'text-primary' : 'text-muted-foreground/60 hover:text-foreground'
+                    }`}
+                  >
+                    <Globe size={12} />
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
