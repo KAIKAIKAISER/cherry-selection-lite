@@ -3,7 +3,7 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 pub struct TrayState {
     pub toggle_item: MenuItem<Wry>,

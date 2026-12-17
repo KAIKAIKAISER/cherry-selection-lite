@@ -6,8 +6,7 @@ const WEBVIEW_LOW_MEM_ARGS: &str = "--disable-gpu --renderer-process-limit=1 --d
 pub fn trim_process_memory() {
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::System::Memory::SetProcessWorkingSetSize;
-        use windows::Win32::System::Threading::GetCurrentProcess;
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
