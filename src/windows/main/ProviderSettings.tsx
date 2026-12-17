@@ -21,6 +21,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
 
   const [fetchingModels, setFetchingModels] = useState(false)
+  const [fetchError, setFetchError] = useState<string | null>(null)
   const [fetchedModels, setFetchedModels] = useState<ModelConfig[] | null>(null)
   const [selectedRemoteIds, setSelectedRemoteIds] = useState<Set<string>>(new Set())
   const [modelSearch, setModelSearch] = useState('')
@@ -30,8 +31,27 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
     [config.providers, selectedId]
   )
 
+  const resolvedEndpointPreview = useMemo(() => {
+    if (!currentProvider) return ''
+    const host = currentProvider.apiHost.trim()
+    if (!host) return ''
+    if (host.endsWith('#')) return host.slice(0, -1)
+    const clean = host.replace(/\/+$/, '')
+    if (currentProvider.type === 'gemini') {
+      const base = clean.endsWith('/v1beta') || clean.endsWith('/v1') ? clean : `${clean}/v1beta`
+      return `${base}/models/{model}:streamGenerateContent`
+    }
+    if (currentProvider.type === 'anthropic') {
+      return clean.endsWith('/v1') ? `${clean}/messages` : `${clean}/v1/messages`
+    }
+    return clean.endsWith('/v1') || clean.endsWith('/v4') || clean.includes('/v1/')
+      ? `${clean}/chat/completions`
+      : `${clean}/v1/chat/completions`
+  }, [currentProvider])
+
   const patchProvider = (id: string, patch: Partial<ProviderConfig>) => {
     setTestResult(null)
+    setFetchError(null)
     onUpdate((prev) => ({
       ...prev,
       providers: prev.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)),
@@ -73,7 +93,11 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
     try {
       const firstModel = currentProvider.models[0]?.id ?? ''
       await invoke<string>('test_provider_connection', {
-        provider: currentProvider,
+        provider: {
+          ...currentProvider,
+          apiKey: currentProvider.apiKey.trim(),
+          apiHost: currentProvider.apiHost.trim(),
+        },
         modelId: firstModel,
       })
       setTestResult({ ok: true, text: t('providers.testOk') })
@@ -87,17 +111,21 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
   const handleFetchModels = async () => {
     if (!currentProvider) return
     setFetchingModels(true)
-    setTestResult(null)
+    setFetchError(null)
     try {
       const list = await invoke<ModelConfig[]>('fetch_provider_models', {
-        provider: currentProvider,
+        provider: {
+          ...currentProvider,
+          apiKey: currentProvider.apiKey.trim(),
+          apiHost: currentProvider.apiHost.trim(),
+        },
       })
       const existingSet = new Set(currentProvider.models.map((m) => m.id))
       setSelectedRemoteIds(existingSet)
       setFetchedModels(list)
       setModelSearch('')
     } catch (err) {
-      setTestResult({ ok: false, text: String(err) })
+      setFetchError(String(err))
     } finally {
       setFetchingModels(false)
     }
@@ -285,6 +313,12 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
               className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
             />
             <p className="mt-1 text-[11px] text-muted-foreground">{t('providers.apiHostHint')}</p>
+            {resolvedEndpointPreview && (
+              <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground/80">
+                {t('providers.previewUrl')}
+                {resolvedEndpointPreview}
+              </p>
+            )}
           </div>
 
           {/* Models */}
@@ -303,6 +337,12 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                 <span>{fetchingModels ? t('providers.fetching') : t('providers.fetchModels')}</span>
               </button>
             </div>
+
+            {fetchError && (
+              <div className="mb-2.5 rounded-md border border-error-border bg-error-subtle px-2.5 py-1.5 text-xs break-all text-error-subtle-foreground">
+                {fetchError}
+              </div>
+            )}
 
             <div className="mb-2.5 flex gap-2">
               <input

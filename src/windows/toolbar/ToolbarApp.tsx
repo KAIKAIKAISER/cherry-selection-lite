@@ -28,11 +28,19 @@ export const ToolbarApp: FC = () => {
   const t = createTranslator(config?.general.language ?? 'zh-CN')
 
   useEffect(() => {
-    const unlistenPromise = listen<ToolbarShowPayload>('selection:toolbar-show', (event) => {
-      setSelectedText(event.payload.text)
-      setProgramName(event.payload.programName)
+    const applyPayload = (payload: ToolbarShowPayload) => {
+      setSelectedText(payload.text)
+      setProgramName(payload.programName)
       setCopyIconStatus('normal')
       setCopyIconAnimation('none')
+    }
+
+    void invoke<ToolbarShowPayload | null>('get_pending_toolbar').then((pending) => {
+      if (pending) applyPayload(pending)
+    })
+
+    const unlistenPromise = listen<ToolbarShowPayload>('selection:toolbar-show', (event) => {
+      applyPayload(event.payload)
     })
     return () => {
       void unlistenPromise.then((unlisten) => unlisten())

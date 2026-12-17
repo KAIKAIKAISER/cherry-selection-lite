@@ -1,4 +1,6 @@
+import { invoke } from '@tauri-apps/api/core'
 import type { FC } from 'react'
+import { useEffect, useState } from 'react'
 import { Switch } from '@/components/Switch'
 import type { TranslationKey } from '@/i18n'
 import type { AppConfig } from '@/types/config'
@@ -11,6 +13,11 @@ interface Props {
 
 export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
   const { general } = config
+  const [systemProxy, setSystemProxy] = useState<string | null>(null)
+
+  useEffect(() => {
+    void invoke<string | null>('get_detected_system_proxy').then(setSystemProxy)
+  }, [])
 
   const patchGeneral = (patch: Partial<AppConfig['general']>) => {
     onUpdate((prev) => ({
@@ -93,13 +100,18 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
             placeholder={t('general.proxyPlaceholder')}
             className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
           />
+          {!general.proxyUrl.trim() && (
+            <div className="text-[11px] text-muted-foreground">
+              {systemProxy ? `${t('general.proxyDetected')}${systemProxy}` : t('general.proxyNone')}
+            </div>
+          )}
         </div>
       </div>
 
       <div className="rounded-xl border border-border bg-muted/30 p-4">
         <div className="text-sm font-medium text-foreground">{t('general.about')}</div>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('general.aboutDesc')}</p>
-        <div className="mt-2 text-[11px] text-muted-foreground">v0.1.0 · Rust + Tauri v2</div>
+        <div className="mt-2 text-[11px] text-muted-foreground">v0.2.0 · Rust + Tauri v2</div>
       </div>
     </div>
   )

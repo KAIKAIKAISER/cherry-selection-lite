@@ -1,9 +1,12 @@
+use crate::commands::AppState;
 use crate::config::AppConfig;
 use crate::selection::ToolbarShowPayload;
+use crate::windows_mgr::{ensure_toolbar_window, trim_process_memory};
 use arboard::Clipboard;
 use parking_lot::{Mutex, RwLock};
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -41,6 +44,7 @@ enum HookEvent {
 static HOOK_TX: OnceLock<Sender<HookEvent>> = OnceLock::new();
 static LAST_TOOLBAR_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static TOOLBAR_VISIBLE: Mutex<bool> = Mutex::new(false);
+static TOOLBAR_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub fn get_last_toolbar_pos() -> Option<(i32, i32)> {
     *LAST_TOOLBAR_POS.lock()
@@ -73,6 +77,7 @@ fn point_in_toolbar(app: &AppHandle, x: i32, y: i32) -> bool {
 
 pub fn hide_toolbar(app: &AppHandle) {
     *TOOLBAR_VISIBLE.lock() = false;
+    let gen = TOOLBAR_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(win) = app.get_webview_window("toolbar") {
         if let Some(hwnd) = to_win_hwnd(&win) {
             unsafe {
@@ -89,10 +94,27 @@ pub fn hide_toolbar(app: &AppHandle) {
         }
         let _ = win.hide();
     }
+
+    let app_clone = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(20));
+        if TOOLBAR_IDLE_GEN.load(Ordering::SeqCst) == gen && !*TOOLBAR_VISIBLE.lock() {
+            if let Some(win) = app_clone.get_webview_window("toolbar") {
+                let _ = win.destroy();
+            }
+            trim_process_memory();
+        }
+    });
 }
 
 pub fn show_toolbar_at(app: &AppHandle, payload: ToolbarShowPayload, cursor_x: i32, cursor_y: i32) {
-    let Some(win) = app.get_webview_window("toolbar") else {
+    TOOLBAR_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.pending_toolbar.lock() = Some(payload.clone());
+    }
+
+    let Some(win) = ensure_toolbar_window(app) else {
         return;
     };
     let Some(hwnd) = to_win_hwnd(&win) else {
@@ -116,6 +138,9 @@ pub fn show_toolbar_at(app: &AppHandle, payload: ToolbarShowPayload, cursor_x: i
     let mut payload = payload;
     payload.x = x;
     payload.y = y;
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.pending_toolbar.lock() = Some(payload.clone());
+    }
     let _ = app.emit_to("toolbar", "selection:toolbar-show", payload);
 
     unsafe {

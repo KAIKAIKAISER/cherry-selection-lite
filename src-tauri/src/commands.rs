@@ -5,8 +5,9 @@ use crate::selection::{
     trigger_manual_capture, ActionTriggerPayload, ToolbarShowPayload,
 };
 use crate::tray::update_tray_labels;
+use crate::windows_mgr::{ensure_action_window, open_or_focus_main_window, trim_process_memory};
 use arboard::Clipboard;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
@@ -16,6 +17,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub llm: Arc<LlmManager>,
+    pub pending_toolbar: Mutex<Option<ToolbarShowPayload>>,
+    pub pending_action: Mutex<Option<ActionTriggerPayload>>,
 }
 
 pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
@@ -109,6 +112,21 @@ pub fn open_test_toolbar(app: AppHandle, text: Option<String>) {
 }
 
 #[tauri::command]
+pub fn get_pending_toolbar(state: State<'_, AppState>) -> Option<ToolbarShowPayload> {
+    state.pending_toolbar.lock().clone()
+}
+
+#[tauri::command]
+pub fn get_pending_action(state: State<'_, AppState>) -> Option<ActionTriggerPayload> {
+    state.pending_action.lock().clone()
+}
+
+#[tauri::command]
+pub fn get_detected_system_proxy() -> Option<String> {
+    llm::detect_system_proxy_display()
+}
+
+#[tauri::command]
 pub fn open_action_window(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -116,11 +134,9 @@ pub fn open_action_window(
 ) -> Result<(), String> {
     hide_toolbar_window(&app);
 
-    let cfg = state.config.read().clone();
-    let win = app
-        .get_webview_window("action")
-        .ok_or_else(|| "Action window not found".to_string())?;
+    *state.pending_action.lock() = Some(payload.clone());
 
+    let cfg = state.config.read().clone();
     let w = if cfg.selection.remember_win_size {
         cfg.selection.window_width.clamp(360, 1200)
     } else {
@@ -131,6 +147,8 @@ pub fn open_action_window(
     } else {
         460
     };
+
+    let win = ensure_action_window(&app, w as f64, h as f64, cfg.selection.auto_pin)?;
 
     let _ = win.set_size(LogicalSize::new(w as f64, h as f64));
     let scale = win.scale_factor().unwrap_or(1.0);
@@ -155,10 +173,12 @@ pub fn pin_action_window(app: AppHandle, pinned: bool) {
 }
 
 #[tauri::command]
-pub fn close_action_window(app: AppHandle) {
+pub fn close_action_window(app: AppHandle, state: State<'_, AppState>) {
+    *state.pending_action.lock() = None;
     if let Some(win) = app.get_webview_window("action") {
-        let _ = win.hide();
+        let _ = win.destroy();
     }
+    trim_process_memory();
 }
 
 #[tauri::command]
@@ -196,11 +216,7 @@ pub fn copy_to_clipboard(text: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn show_settings_window(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
+    open_or_focus_main_window(&app);
 }
 
 #[derive(Debug, Deserialize)]

@@ -110,6 +110,7 @@ export const ActionWindow: FC = () => {
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
   const activeSessionRef = useRef<string>('')
+  const lastTriggeredIdRef = useRef<string>('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const resizeTimerRef = useRef<number | null>(null)
   const configRef = useRef(config)
@@ -215,8 +216,10 @@ export const ActionWindow: FC = () => {
   )
 
   useEffect(() => {
-    const unlistenTrigger = listen<ActionTriggerPayload>('selection:action-trigger', async (event) => {
-      const payload = event.payload
+    const handleTrigger = async (payload: ActionTriggerPayload) => {
+      if (!payload.sessionId || lastTriggeredIdRef.current === payload.sessionId) return
+      lastTriggeredIdRef.current = payload.sessionId
+
       setAction(payload)
       setShowOriginal(false)
       setShowOpacitySlider(false)
@@ -235,6 +238,14 @@ export const ActionWindow: FC = () => {
       setTargetLang(autoTarget)
       void runLlmSession(payload, autoTarget, null, [], activeCfg)
       scrollRef.current?.scrollTo({ top: 0 })
+    }
+
+    void invoke<ActionTriggerPayload | null>('get_pending_action').then((pending) => {
+      if (pending) void handleTrigger(pending)
+    })
+
+    const unlistenTrigger = listen<ActionTriggerPayload>('selection:action-trigger', (event) => {
+      void handleTrigger(event.payload)
     })
 
     const unlistenChunk = listen<LlmChunkEvent>('llm:chunk', (event) => {

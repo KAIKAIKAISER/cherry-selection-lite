@@ -65,7 +65,7 @@ export const SettingsApp: FC = () => {
         </nav>
 
         <div className="border-t border-border px-4 py-2.5 text-[11px] text-muted-foreground">
-          Cherry Selection Lite v0.1.0
+          Cherry Selection Lite v0.2.0
         </div>
       </aside>
 

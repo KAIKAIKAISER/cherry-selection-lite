@@ -3,7 +3,7 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Wry};
+use tauri::{AppHandle, Emitter, Wry};
 
 pub struct TrayState {
     pub toggle_item: MenuItem<Wry>,
@@ -72,11 +72,7 @@ pub fn setup_tray(app: &AppHandle, config: Arc<RwLock<AppConfig>>) -> tauri::Res
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open_settings" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                crate::windows_mgr::open_or_focus_main_window(app);
             }
             "toggle_selection" => {
                 let updated = {
@@ -89,7 +85,7 @@ pub fn setup_tray(app: &AppHandle, config: Arc<RwLock<AppConfig>>) -> tauri::Res
                 let _ = app.emit("config:updated", updated);
             }
             "quit" => {
-                app.exit(0);
+                crate::request_app_exit(app);
             }
             _ => {}
         })
@@ -100,12 +96,7 @@ pub fn setup_tray(app: &AppHandle, config: Arc<RwLock<AppConfig>>) -> tauri::Res
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                crate::windows_mgr::open_or_focus_main_window(tray.app_handle());
             }
         });
 
