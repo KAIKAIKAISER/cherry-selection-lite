@@ -3,15 +3,15 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --cs-primary: oklch(0.77 0.208 146);
-  --cs-primary-foreground: oklch(0.985 0 0);
+  --cs-primary: #059669;
+  --cs-primary-foreground: #ffffff;
   --cs-destructive: oklch(0.637 0.237 25.331);
   --cs-destructive-foreground: #ffffff;
   --cs-error: oklch(0.577 0.245 27.325);
   --cs-error-border: oklch(0.885 0.062 18.334);
   --cs-error-subtle: oklch(0.971 0.013 17.38);
   --cs-error-subtle-foreground: oklch(0.505 0.213 27.518);
-  --cs-success: oklch(0.723 0.219 149.579);
+  --cs-success: #059669;
   --cs-warning: oklch(0.769 0.188 70.08);
 
   --cs-background: #ffffff;
@@ -43,7 +43,7 @@
 }
 
 .dark {
-  --cs-success: oklch(0.792 0.209 151.711);
+  --cs-success: #10b981;
   --cs-warning: oklch(0.828 0.189 84.429);
   --cs-error: oklch(0.704 0.191 22.216);
   --cs-error-border: oklch(0.396 0.141 25.723);
@@ -78,6 +78,7 @@
 }
 
 @theme inline {
+  --font-sans: "Inter Variable", "Inter", "MiSans VF", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --color-primary: var(--cs-primary);
   --color-primary-foreground: var(--cs-primary-foreground);
   --color-destructive: var(--cs-destructive);
@@ -123,7 +124,7 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-family: "Inter Variable", "Inter", "MiSans VF", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--cs-foreground);
   -webkit-font-smoothing: antialiased;
 }

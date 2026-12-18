@@ -97,7 +97,7 @@ export const SelectionToolbarView: FC<SelectionToolbarViewProps> = memo(
             draggable ? 'cursor-grab active:cursor-grabbing' : ''
           }`}
         >
-          <img src={AppLogo} className="size-[22px] rounded-full object-cover" draggable={false} alt="" />
+          <img src={AppLogo} className="size-[22px] object-contain" draggable={false} alt="" />
         </div>
 
         <div className="flex flex-row items-center justify-center rounded-r-[10px] border-y-[0.5px] border-r-[0.5px] border-l-0 border-solid border-[var(--selection-toolbar-border)] bg-transparent">

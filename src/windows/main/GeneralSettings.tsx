@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { ExternalLink, Globe2, Network, Palette, Power } from 'lucide-react'
+import { AppWindow, ExternalLink, Globe2, Network, Palette, Power } from 'lucide-react'
 import type { FC } from 'react'
 import { useEffect, useState } from 'react'
 import AppLogo from '@/assets/logo.png'
@@ -32,17 +32,19 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
   return (
     <div className="mx-auto flex max-w-[800px] flex-col gap-5 pb-10">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('general.title')}</h1>
+        <h1 className="text-[22px] leading-tight font-semibold tracking-tight text-foreground">
+          {t('general.title')}
+        </h1>
         <p className="mt-1 text-xs text-muted-foreground">{t('general.desc')}</p>
       </div>
 
-      <div className="divide-y divide-border rounded-2xl border border-border bg-card shadow-xs">
-        <div className="flex items-center justify-between px-4 py-3.5">
-          <span className="flex items-center gap-2.5 text-[13.5px] font-medium text-foreground">
-            <Palette size={15} className="text-muted-foreground" />
+      <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
+        <div className="flex h-[48px] items-center justify-between px-4">
+          <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+            <Palette size={16} strokeWidth={1.75} className="text-muted-foreground" />
             <span>{t('general.theme')}</span>
           </span>
-          <div className="flex gap-1 rounded-xl bg-muted p-1">
+          <div className="flex h-[34px] items-center gap-0.5 rounded-[8px] bg-muted p-0.5">
             {(
               [
                 ['system', t('general.theme.system')],
@@ -54,9 +56,9 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
                 type="button"
                 key={val}
                 onClick={() => patchGeneral({ theme: val })}
-                className={`cursor-pointer rounded-lg px-3 py-1 text-xs transition-all ${
+                className={`h-full cursor-pointer rounded-[6px] px-3 text-xs transition-colors ${
                   general.theme === val
-                    ? 'bg-card font-medium text-foreground shadow-xs'
+                    ? 'bg-card font-medium text-foreground shadow-2xs'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
@@ -66,46 +68,43 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
           </div>
         </div>
 
-        <div className="flex items-center justify-between px-4 py-3.5">
-          <span className="flex items-center gap-2.5 text-[13.5px] font-medium text-foreground">
-            <Globe2 size={15} className="text-muted-foreground" />
+        <div className="flex h-[48px] items-center justify-between px-4">
+          <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+            <Globe2 size={16} strokeWidth={1.75} className="text-muted-foreground" />
             <span>{t('general.language')}</span>
           </span>
           <select
             value={general.language}
             onChange={(e) => patchGeneral({ language: e.target.value as 'zh-CN' | 'en-US' })}
-            className="cursor-pointer rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+            className="h-[34px] cursor-pointer rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
           >
             <option value="zh-CN">简体中文</option>
             <option value="en-US">English</option>
           </select>
         </div>
 
-        <div className="flex items-center justify-between px-4 py-3.5">
-          <div className="flex items-start gap-2.5">
-            <Power size={15} className="mt-0.5 text-muted-foreground" />
-            <div>
-              <div className="text-[13.5px] font-medium text-foreground">{t('general.autostart')}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{t('general.autostartDesc')}</div>
-            </div>
-          </div>
+        <div className="flex h-[48px] items-center justify-between px-4">
+          <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+            <Power size={16} strokeWidth={1.75} className="text-muted-foreground" />
+            <span>{t('general.autostart')}</span>
+          </span>
           <Switch checked={general.autostart} onChange={(autostart) => patchGeneral({ autostart })} />
         </div>
 
-        <div className="flex items-center justify-between px-4 py-3.5">
-          <div className="pl-6">
-            <div className="text-[13.5px] font-medium text-foreground">{t('general.startMinimized')}</div>
-            <div className="mt-0.5 text-xs text-muted-foreground">{t('general.startMinimizedDesc')}</div>
-          </div>
+        <div className="flex h-[48px] items-center justify-between px-4">
+          <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+            <AppWindow size={16} strokeWidth={1.75} className="text-muted-foreground" />
+            <span>{t('general.startMinimized')}</span>
+          </span>
           <Switch
             checked={general.startMinimized}
             onChange={(startMinimized) => patchGeneral({ startMinimized })}
           />
         </div>
 
-        <div className="flex flex-col gap-2.5 px-4 py-4">
-          <span className="flex items-center gap-2.5 text-[13.5px] font-medium text-foreground">
-            <Network size={15} className="text-muted-foreground" />
+        <div className="flex flex-col gap-2.5 px-4 py-3.5">
+          <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+            <Network size={16} strokeWidth={1.75} className="text-muted-foreground" />
             <span>{t('general.proxy')}</span>
           </span>
           <input
@@ -113,10 +112,10 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
             value={general.proxyUrl}
             onChange={(e) => patchGeneral({ proxyUrl: e.target.value })}
             placeholder={t('general.proxyPlaceholder')}
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
           />
           {!general.proxyUrl.trim() && (
-            <div className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
               <span
                 className={`size-2 rounded-full ${
                   systemProxy ? 'bg-primary' : 'bg-muted-foreground/40'
@@ -130,26 +129,28 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
+      <div className="flex items-center justify-between gap-4 rounded-[10px] border border-border bg-card p-4">
         <div className="flex items-center gap-3.5">
-          <img src={AppLogo} alt="" className="size-11 rounded-2xl object-cover ring-1 ring-border" />
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-[10px] bg-muted/40 p-1.5 ring-1 ring-border">
+            <img src={AppLogo} alt="" className="size-full object-contain" />
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-foreground">{t('general.about')}</span>
-              <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[10px] font-semibold text-primary">
-                v0.3.0
+              <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-medium text-primary dark:bg-primary/20 dark:text-emerald-400">
+                v0.4.0
               </span>
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('general.aboutDesc')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('general.aboutDesc')}</p>
           </div>
         </div>
         <button
           type="button"
           onClick={() => void openUrl('https://github.com/KAIKAIKAISER/cherry-selection-lite')}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary-hover"
+          className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-secondary px-3 text-sm font-medium text-secondary-foreground transition-colors hover:bg-secondary-hover"
         >
           <span>GitHub</span>
-          <ExternalLink size={12} />
+          <ExternalLink size={14} strokeWidth={1.75} />
         </button>
       </div>
     </div>

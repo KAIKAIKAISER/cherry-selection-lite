@@ -424,7 +424,7 @@ export const ActionWindow: FC = () => {
       <div
         data-ui="selection.action"
         style={{ opacity: opacity / 100 }}
-        className="animate-fade-in relative flex h-full w-full flex-col overflow-hidden rounded-xl border border-border/90 bg-popover shadow-[0_10px_32px_rgba(0,0,0,0.18)]"
+        className="animate-fade-in relative flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-border/90 bg-popover shadow-[0_10px_32px_rgba(0,0,0,0.18)]"
       >
         {/* Title Bar */}
         <div

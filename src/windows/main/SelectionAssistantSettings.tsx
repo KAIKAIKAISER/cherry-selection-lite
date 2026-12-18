@@ -3,15 +3,27 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  Circle,
   Command,
+  Contrast,
+  Cpu,
   Edit2,
   Filter,
   FlaskConical,
   Keyboard,
+  Languages,
+  LayoutGrid,
+  LocateFixed,
+  Maximize2,
   MousePointerClick,
+  Pin,
   Plus,
+  Power,
+  SlidersHorizontal,
+  Timer,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react'
 import type { FC } from 'react'
 import { useMemo, useState } from 'react'
@@ -124,12 +136,52 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
     setNewFilterApp('')
   }
 
+  const windowBehaviorRows = [
+    {
+      key: 'compact',
+      icon: LayoutGrid,
+      label: t('selection.compact'),
+      checked: selection.compact,
+      onChange: (compact: boolean) => patchSelection({ compact }),
+    },
+    {
+      key: 'autoClose',
+      icon: XCircle,
+      label: t('selection.autoClose'),
+      desc: t('selection.autoCloseDesc'),
+      checked: selection.autoClose,
+      onChange: (autoClose: boolean) => patchSelection({ autoClose }),
+    },
+    {
+      key: 'autoPin',
+      icon: Pin,
+      label: t('selection.autoPin'),
+      checked: selection.autoPin,
+      onChange: (autoPin: boolean) => patchSelection({ autoPin }),
+    },
+    {
+      key: 'followToolbar',
+      icon: LocateFixed,
+      label: t('selection.followToolbar'),
+      desc: t('selection.followToolbarDesc'),
+      checked: selection.followToolbar,
+      onChange: (followToolbar: boolean) => patchSelection({ followToolbar }),
+    },
+    {
+      key: 'rememberWinSize',
+      icon: Maximize2,
+      label: t('selection.rememberWinSize'),
+      checked: selection.rememberWinSize,
+      onChange: (rememberWinSize: boolean) => patchSelection({ rememberWinSize }),
+    },
+  ]
+
   return (
     <div className="mx-auto flex max-w-[800px] flex-col gap-5 pb-10">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+          <h1 className="text-[22px] leading-tight font-semibold tracking-tight text-foreground">
             {t('selection.title')}
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">{t('selection.desc')}</p>
@@ -137,16 +189,16 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
         <button
           type="button"
           onClick={() => void invoke('open_test_toolbar')}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-xs transition-colors hover:border-primary/40 hover:bg-accent"
+          className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
         >
-          <FlaskConical size={14} className="text-primary" />
+          <FlaskConical size={15} strokeWidth={1.75} className="text-primary" />
           <span>{t('selection.testToolbar')}</span>
         </button>
       </div>
 
       {/* Live Preview Showcase */}
-      <div className="preview-dots flex flex-col items-center justify-center gap-3 rounded-2xl border border-border bg-card px-6 py-6 shadow-xs">
-        <span className="rounded-full bg-muted px-2.5 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+      <div className="preview-dots flex flex-col items-center justify-center gap-2.5 rounded-[10px] border border-border bg-card px-5 py-4">
+        <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
           {t('selection.preview')}
         </span>
         <SelectionToolbarView
@@ -157,29 +209,32 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
           copyIconAnimation={previewCopyAnim}
           t={t}
         />
-        <div className="mt-1 rounded-md bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
-          <span className="rounded bg-primary/20 px-1 py-0.5 font-medium text-foreground">
+        <div className="rounded-[6px] bg-muted/60 px-3 py-1 text-xs text-muted-foreground">
+          <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-foreground">
             {t('selection.previewMockText')}
           </span>
         </div>
       </div>
 
-      {/* Trigger & Filter */}
-      <section className="space-y-2">
+      {/* Trigger, Filter & Default Models */}
+      <section className="space-y-3">
         <h2 className="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {t('selection.sectionTrigger')}
         </h2>
-        <div className="divide-y divide-border rounded-2xl border border-border bg-card shadow-xs">
-          <div className="flex items-center justify-between px-4 py-3.5">
-            <div>
-              <div className="text-[13.5px] font-medium text-foreground">{t('selection.enabled')}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{t('selection.enabledDesc')}</div>
-            </div>
+        <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
+          <div className="flex h-[48px] items-center justify-between px-4">
+            <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+              <Power size={16} strokeWidth={1.75} className="text-muted-foreground" />
+              <span>{t('selection.enabled')}</span>
+            </span>
             <Switch checked={selection.enabled} onChange={(enabled) => patchSelection({ enabled })} />
           </div>
 
-          <div className={`px-4 py-4 ${!selection.enabled ? 'pointer-events-none opacity-50' : ''}`}>
-            <div className="mb-3 text-[13.5px] font-medium text-foreground">{t('selection.triggerMode')}</div>
+          <div className={`px-4 py-3.5 ${!selection.enabled ? 'pointer-events-none opacity-50' : ''}`}>
+            <div className="mb-3 flex items-center gap-2.5 text-sm font-medium text-foreground">
+              <MousePointerClick size={16} strokeWidth={1.75} className="text-muted-foreground" />
+              <span>{t('selection.triggerMode')}</span>
+            </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               {(
                 [
@@ -209,37 +264,39 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     type="button"
                     key={value}
                     onClick={() => patchSelection({ triggerMode: value })}
-                    className={`flex cursor-pointer flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+                    className={`flex cursor-pointer flex-col items-start rounded-[10px] border p-3 text-left transition-colors ${
                       active
-                        ? 'border-primary bg-primary/8 shadow-xs'
+                        ? 'border-primary bg-primary/8 dark:bg-primary/15'
                         : 'border-border bg-background/50 hover:border-border-strong hover:bg-muted/40'
                     }`}
                   >
-                    <div className="flex w-full items-center justify-between">
-                      <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                        <Icon size={14} className={active ? 'text-primary' : 'text-muted-foreground'} />
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                        <Icon
+                          size={15}
+                          strokeWidth={1.75}
+                          className={active ? 'text-primary dark:text-emerald-400' : 'text-muted-foreground'}
+                        />
                         <span>{title}</span>
                       </span>
                       {active ? (
-                        <CheckCircle2 size={14} className="text-primary" />
+                        <CheckCircle2 size={15} strokeWidth={2} className="shrink-0 text-primary dark:text-emerald-400" />
                       ) : (
-                        <span className="size-3.5 rounded-full border border-border-strong" />
+                        <Circle size={15} strokeWidth={1.75} className="shrink-0 text-border-strong" />
                       )}
                     </div>
-                    <span className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                      {desc}
-                    </span>
+                    <span className="mt-1.5 text-xs text-muted-foreground">{desc}</span>
                   </button>
                 )
               })}
             </div>
 
             {selection.triggerMode === 'ctrlkey' && (
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/35 px-3.5 py-2.5">
-                <div>
-                  <div className="text-xs font-medium text-foreground">{t('selection.ctrlDelay')}</div>
-                  <div className="text-[11px] text-muted-foreground">{t('selection.ctrlDelayDesc')}</div>
-                </div>
+              <div className="mt-3 flex h-[48px] items-center justify-between gap-3 rounded-[8px] border border-border/80 bg-muted/35 px-3">
+                <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <Timer size={15} strokeWidth={1.75} className="text-muted-foreground" />
+                  <span>{t('selection.ctrlDelay')}</span>
+                </span>
                 <div className="flex items-center gap-2.5">
                   <input
                     type="range"
@@ -250,7 +307,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     onChange={(e) => patchSelection({ ctrlLongPressMs: Number(e.target.value) })}
                     className="w-36 cursor-pointer accent-primary"
                   />
-                  <span className="w-14 rounded-md bg-card px-2 py-0.5 text-center font-mono text-[11px] font-medium text-foreground ring-1 ring-border">
+                  <span className="w-14 rounded-[6px] bg-card px-2 py-0.5 text-center font-mono text-xs font-medium text-foreground ring-1 ring-border">
                     {ctrlDelayMs}ms
                   </span>
                 </div>
@@ -258,32 +315,38 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
             )}
 
             {selection.triggerMode === 'shortcut' && (
-              <div className="mt-3.5 flex items-center justify-between rounded-xl border border-border/80 bg-muted/35 px-3.5 py-2.5">
-                <span className="text-xs font-medium text-foreground">{t('selection.shortcut')}</span>
+              <div className="mt-3 flex h-[48px] items-center justify-between gap-3 rounded-[8px] border border-border/80 bg-muted/35 px-3">
+                <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <Command size={15} strokeWidth={1.75} className="text-muted-foreground" />
+                  <span>{t('selection.shortcut')}</span>
+                </span>
                 <input
                   type="text"
                   value={selection.shortcut}
                   onChange={(e) => patchSelection({ shortcut: e.target.value })}
                   placeholder="Alt+S"
-                  className="w-44 rounded-lg border border-input bg-card px-2.5 py-1 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="h-[34px] w-44 rounded-[8px] border border-input bg-card px-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
                 />
               </div>
             )}
           </div>
 
           <div
-            className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 ${
+            className={`flex h-[48px] items-center justify-between gap-3 px-4 ${
               !selection.enabled ? 'pointer-events-none opacity-50' : ''
             }`}
           >
-            <span className="text-[13.5px] font-medium text-foreground">{t('selection.filterMode')}</span>
+            <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+              <Filter size={16} strokeWidth={1.75} className="text-muted-foreground" />
+              <span>{t('selection.filterMode')}</span>
+            </span>
             <div className="flex items-center gap-2">
               <select
                 value={selection.filterMode}
                 onChange={(e) =>
                   patchSelection({ filterMode: e.target.value as AppConfig['selection']['filterMode'] })
                 }
-                className="cursor-pointer rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                className="h-[34px] cursor-pointer rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
               >
                 <option value="default">{t('selection.filter.default')}</option>
                 <option value="blacklist">{t('selection.filter.blacklist')}</option>
@@ -293,9 +356,9 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                 <button
                   type="button"
                   onClick={() => setFilterModalOpen(true)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs text-secondary-foreground hover:bg-secondary-hover"
+                  className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-secondary px-3 text-sm text-secondary-foreground hover:bg-secondary-hover"
                 >
-                  <Filter size={12} />
+                  <Filter size={13} strokeWidth={1.75} />
                   <span>
                     {t('selection.filterManage')} ({selection.filterList.length})
                   </span>
@@ -304,90 +367,18 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
             </div>
           </div>
         </div>
-      </section>
 
-      {/* Window & Display Behavior */}
-      <section className="space-y-2">
-        <h2 className="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {t('selection.sectionWindow')}
-        </h2>
-        <div
-          className={`divide-y divide-border rounded-2xl border border-border bg-card shadow-xs ${
-            !selection.enabled ? 'pointer-events-none opacity-50' : ''
-          }`}
-        >
-          {[
-            {
-              label: t('selection.compact'),
-              desc: t('selection.compactDesc'),
-              checked: selection.compact,
-              onChange: (compact: boolean) => patchSelection({ compact }),
-            },
-            {
-              label: t('selection.autoClose'),
-              desc: t('selection.autoCloseDesc'),
-              checked: selection.autoClose,
-              onChange: (autoClose: boolean) => patchSelection({ autoClose }),
-            },
-            {
-              label: t('selection.autoPin'),
-              desc: t('selection.autoPinDesc'),
-              checked: selection.autoPin,
-              onChange: (autoPin: boolean) => patchSelection({ autoPin }),
-            },
-            {
-              label: t('selection.followToolbar'),
-              desc: t('selection.followToolbarDesc'),
-              checked: selection.followToolbar,
-              onChange: (followToolbar: boolean) => patchSelection({ followToolbar }),
-            },
-            {
-              label: t('selection.rememberWinSize'),
-              desc: t('selection.rememberWinSizeDesc'),
-              checked: selection.rememberWinSize,
-              onChange: (rememberWinSize: boolean) => patchSelection({ rememberWinSize }),
-            },
-          ].map((row) => (
-            <div key={row.label} className="flex items-center justify-between gap-4 px-4 py-3.5">
-              <div>
-                <div className="text-[13.5px] font-medium text-foreground">{row.label}</div>
-                <div className="mt-0.5 text-xs text-muted-foreground">{row.desc}</div>
-              </div>
-              <Switch checked={row.checked} onChange={row.onChange} />
-            </div>
-          ))}
-
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <span className="text-[13.5px] font-medium text-foreground">{t('selection.opacity')}</span>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={25}
-                max={100}
-                value={selection.actionWindowOpacity}
-                onChange={(e) => patchSelection({ actionWindowOpacity: Number(e.target.value) })}
-                className="w-36 cursor-pointer accent-primary"
-              />
-              <span className="w-12 rounded-md bg-muted px-2 py-0.5 text-center font-mono text-[11px] font-medium text-foreground">
-                {selection.actionWindowOpacity}%
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Default Models */}
-      <section className="rounded-2xl border border-border bg-card p-4 shadow-xs">
-        <div className="mb-3 text-[13.5px] font-medium text-foreground">{t('selection.models')}</div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-xs text-muted-foreground">
-              {t('selection.defaultModel')}
-            </label>
+        {/* Default Models (Adjacent to Trigger Mode) */}
+        <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
+          <div className="flex h-[48px] items-center justify-between gap-4 px-4">
+            <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+              <Cpu size={16} strokeWidth={1.75} className="text-muted-foreground" />
+              <span>{t('selection.defaultModel')}</span>
+            </span>
             <select
               value={modelValue(selection.defaultModel)}
               onChange={(e) => patchSelection({ defaultModel: parseModelValue(e.target.value) })}
-              className="w-full cursor-pointer rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+              className="h-[34px] w-[260px] cursor-pointer rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
             >
               <option value="">--</option>
               {enabledModels.map((item) => (
@@ -397,14 +388,16 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
               ))}
             </select>
           </div>
-          <div>
-            <label className="mb-1.5 block text-xs text-muted-foreground">
-              {t('selection.translateModel')}
-            </label>
+
+          <div className="flex h-[48px] items-center justify-between gap-4 px-4">
+            <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+              <Languages size={16} strokeWidth={1.75} className="text-muted-foreground" />
+              <span>{t('selection.translateModel')}</span>
+            </span>
             <select
               value={modelValue(selection.translateModel)}
               onChange={(e) => patchSelection({ translateModel: parseModelValue(e.target.value) })}
-              className="w-full cursor-pointer rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+              className="h-[34px] w-[260px] cursor-pointer rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
             >
               <option value="">{t('selection.followDefaultModel')}</option>
               {enabledModels.map((item) => (
@@ -417,39 +410,95 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
         </div>
       </section>
 
+      {/* Window & Display Behavior */}
+      <section className="space-y-2">
+        <h2 className="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          {t('selection.sectionWindow')}
+        </h2>
+        <div
+          className={`divide-y divide-border rounded-[10px] border border-border bg-card ${
+            !selection.enabled ? 'pointer-events-none opacity-50' : ''
+          }`}
+        >
+          {windowBehaviorRows.map((row) => {
+            const Icon = row.icon
+            const hasDesc = Boolean(row.desc)
+            return (
+              <div
+                key={row.key}
+                className={`flex items-center justify-between gap-4 px-4 ${
+                  hasDesc ? 'h-[60px]' : 'h-[48px]'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Icon size={16} strokeWidth={1.75} className="shrink-0 text-muted-foreground" />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">{row.label}</div>
+                    {hasDesc && (
+                      <div className="mt-0.5 truncate text-xs text-muted-foreground">{row.desc}</div>
+                    )}
+                  </div>
+                </div>
+                <Switch checked={row.checked} onChange={row.onChange} />
+              </div>
+            )
+          })}
+
+          <div className="flex h-[48px] items-center justify-between gap-4 px-4">
+            <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+              <Contrast size={16} strokeWidth={1.75} className="text-muted-foreground" />
+              <span>{t('selection.opacity')}</span>
+            </span>
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={25}
+                max={100}
+                value={selection.actionWindowOpacity}
+                onChange={(e) => patchSelection({ actionWindowOpacity: Number(e.target.value) })}
+                className="w-36 cursor-pointer accent-primary"
+              />
+              <span className="w-12 rounded-[6px] bg-muted px-2 py-0.5 text-center font-mono text-xs font-medium text-foreground">
+                {selection.actionWindowOpacity}%
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Toolbar Actions List */}
-      <section className="rounded-2xl border border-border bg-card p-4 shadow-xs">
-        <div className="mb-3.5 flex items-center justify-between gap-2">
-          <div>
-            <div className="text-[13.5px] font-medium text-foreground">{t('selection.actions')}</div>
-            <div className="mt-0.5 text-xs text-muted-foreground">{t('selection.actionsDesc')}</div>
+      <section className="rounded-[10px] border border-border bg-card p-4">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 text-sm font-semibold text-foreground">
+            <SlidersHorizontal size={16} strokeWidth={1.75} className="text-muted-foreground" />
+            <span>{t('selection.actions')}</span>
           </div>
           <button
             type="button"
             onClick={openAddActionModal}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-xs transition-opacity hover:opacity-90"
+            className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[8px] bg-primary px-3 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
           >
-            <Plus size={13} />
+            <Plus size={14} strokeWidth={1.75} />
             <span>{t('selection.addAction')}</span>
           </button>
         </div>
 
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+        <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border">
           {selection.actionItems.map((action, idx) => (
             <div
               key={action.id}
-              className="flex items-center justify-between px-3.5 py-2.5 transition-colors hover:bg-muted/25"
+              className="flex min-h-[48px] items-center justify-between px-3.5 py-2 transition-colors hover:bg-muted/25"
             >
               <div className="flex min-w-0 items-center gap-3">
-                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-muted text-foreground">
                   <SelectionActionIcon name={action.icon} size={15} />
                 </span>
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-medium text-foreground">
+                  <div className="truncate text-sm font-medium text-foreground">
                     {getActionDisplayName(action, t)}
                   </div>
                   {!action.isBuiltIn && action.prompt && (
-                    <div className="max-w-[320px] truncate text-[11px] text-muted-foreground">
+                    <div className="max-w-[320px] truncate text-xs text-muted-foreground">
                       {action.prompt}
                     </div>
                   )}
@@ -461,17 +510,17 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   type="button"
                   disabled={idx === 0}
                   onClick={() => moveAction(idx, -1)}
-                  className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                  className="flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
                 >
-                  <ArrowUp size={13} />
+                  <ArrowUp size={14} strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
                   disabled={idx === selection.actionItems.length - 1}
                   onClick={() => moveAction(idx, 1)}
-                  className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                  className="flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
                 >
-                  <ArrowDown size={13} />
+                  <ArrowDown size={14} strokeWidth={1.75} />
                 </button>
                 {(action.id === 'search' || !action.isBuiltIn) && (
                   <button
@@ -480,18 +529,18 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                       setIsNewAction(false)
                       setEditingAction({ ...action })
                     }}
-                    className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                    className="flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
-                    <Edit2 size={13} />
+                    <Edit2 size={14} strokeWidth={1.75} />
                   </button>
                 )}
                 {!action.isBuiltIn && (
                   <button
                     type="button"
                     onClick={() => deleteAction(action.id)}
-                    className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/15 hover:text-error"
+                    className="flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-destructive/15 hover:text-error"
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={14} strokeWidth={1.75} />
                   </button>
                 )}
                 <div className="ml-1.5">
@@ -506,15 +555,15 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
       {/* Filter Modal */}
       {filterModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
-          <div className="animate-fade-in w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-2xl">
+          <div className="animate-fade-in w-full max-w-md rounded-[10px] border border-border bg-card p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-foreground">{t('selection.filterManage')}</h3>
               <button
                 type="button"
                 onClick={() => setFilterModalOpen(false)}
-                className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-accent"
+                className="cursor-pointer rounded-[6px] p-1 text-muted-foreground hover:bg-accent"
               >
-                <X size={15} />
+                <X size={15} strokeWidth={1.75} />
               </button>
             </div>
             <div className="mb-3 flex gap-2">
@@ -524,12 +573,12 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                 onChange={(e) => setNewFilterApp(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addFilterItem()}
                 placeholder={t('selection.filterPlaceholder')}
-                className="flex-1 rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                className="h-[34px] flex-1 rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
               />
               <button
                 type="button"
                 onClick={addFilterItem}
-                className="cursor-pointer rounded-lg bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground"
+                className="h-[34px] cursor-pointer rounded-[8px] bg-primary px-3.5 text-sm font-medium text-primary-foreground"
               >
                 {t('common.add')}
               </button>
@@ -538,9 +587,9 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
               {selection.filterList.map((app) => (
                 <div
                   key={app}
-                  className="flex items-center justify-between rounded-lg bg-muted px-3 py-2 text-xs"
+                  className="flex items-center justify-between rounded-[8px] bg-muted px-3 py-2 text-sm"
                 >
-                  <span className="font-mono">{app}</span>
+                  <span className="font-mono text-[13px]">{app}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -550,7 +599,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     }
                     className="cursor-pointer text-muted-foreground hover:text-error"
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={14} strokeWidth={1.75} />
                   </button>
                 </div>
               ))}
@@ -562,7 +611,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
       {/* Edit / Add Action Modal */}
       {editingAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
-          <div className="animate-fade-in w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-2xl">
+          <div className="animate-fade-in w-full max-w-md rounded-[10px] border border-border bg-card p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-foreground">
                 {isNewAction ? t('selection.addAction') : t('selection.editAction')}
@@ -570,9 +619,9 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
               <button
                 type="button"
                 onClick={() => setEditingAction(null)}
-                className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-accent"
+                className="cursor-pointer rounded-[6px] p-1 text-muted-foreground hover:bg-accent"
               >
-                <X size={15} />
+                <X size={15} strokeWidth={1.75} />
               </button>
             </div>
 
@@ -582,7 +631,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                 <select
                   value={editingAction.searchEngine || 'bing'}
                   onChange={(e) => setEditingAction({ ...editingAction, searchEngine: e.target.value })}
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                  className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
                 >
                   <option value="bing">Bing</option>
                   <option value="google">Google</option>
@@ -598,7 +647,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     type="text"
                     value={editingAction.name}
                     onChange={(e) => setEditingAction({ ...editingAction, name: e.target.value })}
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                    className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
                   />
                 </div>
                 <div>
@@ -609,7 +658,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                         type="button"
                         key={iconName}
                         onClick={() => setEditingAction({ ...editingAction, icon: iconName })}
-                        className={`flex size-8 cursor-pointer items-center justify-center rounded-lg border ${
+                        className={`flex size-8 cursor-pointer items-center justify-center rounded-[8px] border ${
                           editingAction.icon === iconName
                             ? 'border-primary bg-primary/10 text-primary'
                             : 'border-border bg-background text-foreground hover:bg-accent'
@@ -627,9 +676,9 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     value={editingAction.prompt || ''}
                     onChange={(e) => setEditingAction({ ...editingAction, prompt: e.target.value })}
                     placeholder="{{text}}"
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                    className="w-full rounded-[8px] border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
                   />
-                  <p className="mt-1 text-[11px] text-muted-foreground">{t('selection.actionPromptHint')}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{t('selection.actionPromptHint')}</p>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-muted-foreground">{t('selection.actionModel')}</label>
@@ -638,7 +687,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     onChange={(e) =>
                       setEditingAction({ ...editingAction, model: parseModelValue(e.target.value) })
                     }
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                    className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
                   >
                     <option value="">{t('selection.followDefaultModel')}</option>
                     {enabledModels.map((item) => (
@@ -658,14 +707,14 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
               <button
                 type="button"
                 onClick={() => setEditingAction(null)}
-                className="cursor-pointer rounded-lg border border-border px-3.5 py-1.5 text-xs hover:bg-accent"
+                className="h-[34px] cursor-pointer rounded-[8px] border border-border px-3.5 text-sm hover:bg-accent"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="button"
                 onClick={saveEditingAction}
-                className="cursor-pointer rounded-lg bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                className="h-[34px] cursor-pointer rounded-[8px] bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:opacity-90"
               >
                 {t('common.save')}
               </button>
