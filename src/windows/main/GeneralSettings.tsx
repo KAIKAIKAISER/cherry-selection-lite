@@ -56,7 +56,7 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
                 type="button"
                 key={val}
                 onClick={() => patchGeneral({ theme: val })}
-                className={`h-full cursor-pointer rounded-[6px] px-3 text-xs transition-colors ${
+                className={`h-full cursor-pointer rounded-[6px] px-3 text-sm transition-colors ${
                   general.theme === val
                     ? 'bg-card font-medium text-foreground shadow-2xs'
                     : 'text-muted-foreground hover:text-foreground'
@@ -112,7 +112,7 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
             value={general.proxyUrl}
             onChange={(e) => patchGeneral({ proxyUrl: e.target.value })}
             placeholder={t('general.proxyPlaceholder')}
-            className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
+            className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
           />
           {!general.proxyUrl.trim() && (
             <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
@@ -138,7 +138,7 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-foreground">{t('general.about')}</span>
               <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-medium text-primary dark:bg-primary/20 dark:text-emerald-400">
-                v0.4.0
+                v0.4.1
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{t('general.aboutDesc')}</p>

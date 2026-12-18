@@ -323,7 +323,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
           {!currentProvider.isSystem && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                <label className="mb-1.5 block text-sm font-medium text-foreground">
                   {t('providers.name')}
                 </label>
                 <input
@@ -334,7 +334,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                <label className="mb-1.5 block text-sm font-medium text-foreground">
                   {t('providers.type')}
                 </label>
                 <select
@@ -354,7 +354,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
 
           {/* API Key */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+            <label className="mb-1.5 block text-sm font-medium text-foreground">
               {t('providers.apiKey')}
             </label>
             <div className="flex gap-2">
@@ -364,7 +364,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                   value={currentProvider.apiKey}
                   onChange={(e) => patchProvider(currentProvider.id, { apiKey: e.target.value })}
                   placeholder={t('providers.apiKeyPlaceholder')}
-                  className="h-[34px] w-full rounded-[8px] border border-input bg-background pr-9 pl-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
+                  className="h-[34px] w-full rounded-[8px] border border-input bg-background pr-9 pl-3 text-sm text-foreground outline-none focus:border-primary"
                 />
                 <button
                   type="button"
@@ -397,7 +397,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                     <CheckCircle2 size={14} strokeWidth={2} className="mt-0.5 shrink-0" />
                     <span className="font-medium">{testResult.text}</span>
                     {testResult.durationMs !== undefined && (
-                      <span className="font-mono tabular-nums opacity-85">
+                      <span className="tabular-nums opacity-85">
                         · {testResult.durationMs} ms
                       </span>
                     )}
@@ -417,14 +417,14 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
 
           {/* API Host */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+            <label className="mb-1.5 block text-sm font-medium text-foreground">
               {t('providers.apiHost')}
             </label>
             <input
               type="text"
               value={currentProvider.apiHost}
               onChange={(e) => patchProvider(currentProvider.id, { apiHost: e.target.value })}
-              className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
+              className="h-[34px] w-full rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
             />
             <button
               type="button"
@@ -442,7 +442,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
               <div className="mt-2 space-y-1.5 rounded-[8px] border border-border/70 bg-muted/40 p-2.5 text-xs text-muted-foreground">
                 <p>{t('providers.apiHostHint')}</p>
                 {resolvedEndpointPreview && (
-                  <p className="font-mono break-all text-foreground/80">
+                  <p className="break-all text-foreground/80">
                     {t('providers.previewUrl')}
                     {resolvedEndpointPreview}
                   </p>
@@ -499,7 +499,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                     }
                   }}
                   placeholder={t('providers.addModelPlaceholder')}
-                  className="h-[34px] flex-1 rounded-[8px] border border-input bg-background px-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
+                  className="h-[34px] flex-1 rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
                 />
                 <button
                   type="button"
@@ -536,7 +536,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-medium text-foreground">{m.name}</div>
                       {m.name !== m.id && (
-                        <div className="truncate font-mono text-xs text-muted-foreground">
+                        <div className="truncate text-xs text-muted-foreground">
                           {m.id}
                         </div>
                       )}
@@ -591,7 +591,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                                   models: currentProvider.models.filter((item) => item.id !== m.id),
                                 })
                               }}
-                              className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-xs font-medium text-error transition-colors hover:bg-error-subtle"
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-sm font-medium text-error transition-colors hover:bg-error-subtle"
                             >
                               <Trash2 size={14} strokeWidth={1.75} />
                               <span>{t('providers.deleteModel')}</span>
@@ -649,7 +649,7 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-[8px] px-3 py-2 text-left text-sm hover:bg-muted"
                     >
-                      <span className="truncate font-mono text-[13px]">{m.id}</span>
+                      <span className="truncate text-sm">{m.id}</span>
                       <span
                         className={`flex size-4 items-center justify-center rounded border ${
                           checked ? 'border-primary bg-primary text-primary-foreground' : 'border-border-strong'

@@ -1,7 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import '@fontsource-variable/inter'
-import 'misans/lib/Normal/MiSansVF.min.css'
+import '@fontsource-variable/noto-sans-sc'
 import '@/styles/index.css'
 import { ActionWindow } from '@/windows/action/ActionWindow'
 import { SettingsApp } from '@/windows/main/SettingsApp'

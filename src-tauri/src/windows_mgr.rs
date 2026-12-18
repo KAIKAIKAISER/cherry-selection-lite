@@ -35,6 +35,9 @@ pub fn open_or_focus_main_window(app: &AppHandle) {
     let builder = builder.additional_browser_args(WEBVIEW_LOW_MEM_ARGS);
 
     if let Ok(win) = builder.build() {
+        if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+            let _ = win.set_icon(icon);
+        }
         let _ = win.show();
         let _ = win.set_focus();
     }
@@ -95,7 +98,11 @@ pub fn ensure_action_window(
     #[cfg(windows)]
     let builder = builder.additional_browser_args(WEBVIEW_LOW_MEM_ARGS);
 
-    builder
+    let win = builder
         .build()
-        .map_err(|e| format!("Failed to create action window: {e}"))
+        .map_err(|e| format!("Failed to create action window: {e}"))?;
+    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+        let _ = win.set_icon(icon);
+    }
+    Ok(win)
 }

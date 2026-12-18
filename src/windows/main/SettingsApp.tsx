@@ -45,8 +45,8 @@ export const SettingsApp: FC = () => {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-canvas text-foreground">
       {/* Sidebar */}
-      <aside className="flex w-[176px] shrink-0 flex-col border-r border-border bg-sidebar select-none">
-        <div className="flex items-center gap-2.5 border-b border-border/80 px-3 py-3.5">
+      <aside className="flex w-[180px] shrink-0 flex-col border-r border-border bg-sidebar select-none">
+        <div className="flex items-center gap-2 border-b border-border/80 px-2.5 py-3.5">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-card p-1 ring-1 ring-border">
             <img src={AppLogo} alt="" className="size-full object-contain" />
           </div>
@@ -105,7 +105,7 @@ export const SettingsApp: FC = () => {
         </nav>
 
         <div className="flex items-center justify-between border-t border-border/80 px-3 py-2.5 text-xs text-muted-foreground">
-          <span className="font-medium">v0.4.0</span>
+          <span className="font-medium">v0.4.1</span>
           <button
             type="button"
             onClick={cycleTheme}

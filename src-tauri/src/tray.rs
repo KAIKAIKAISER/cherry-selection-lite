@@ -100,7 +100,9 @@ pub fn setup_tray(app: &AppHandle, config: Arc<RwLock<AppConfig>>) -> tauri::Res
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+        builder = builder.icon(icon);
+    } else if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
 

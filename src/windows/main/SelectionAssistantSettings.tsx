@@ -307,7 +307,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                     onChange={(e) => patchSelection({ ctrlLongPressMs: Number(e.target.value) })}
                     className="w-36 cursor-pointer accent-primary"
                   />
-                  <span className="w-14 rounded-[6px] bg-card px-2 py-0.5 text-center font-mono text-xs font-medium text-foreground ring-1 ring-border">
+                  <span className="w-14 rounded-[6px] bg-card px-2 py-0.5 text-center text-xs font-medium tabular-nums text-foreground ring-1 ring-border">
                     {ctrlDelayMs}ms
                   </span>
                 </div>
@@ -325,7 +325,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   value={selection.shortcut}
                   onChange={(e) => patchSelection({ shortcut: e.target.value })}
                   placeholder="Alt+S"
-                  className="h-[34px] w-44 rounded-[8px] border border-input bg-card px-3 font-mono text-[13px] text-foreground outline-none focus:border-primary"
+                  className="h-[34px] w-44 rounded-[8px] border border-input bg-card px-3 text-sm text-foreground outline-none focus:border-primary"
                 />
               </div>
             )}
@@ -458,7 +458,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                 onChange={(e) => patchSelection({ actionWindowOpacity: Number(e.target.value) })}
                 className="w-36 cursor-pointer accent-primary"
               />
-              <span className="w-12 rounded-[6px] bg-muted px-2 py-0.5 text-center font-mono text-xs font-medium text-foreground">
+              <span className="w-12 rounded-[6px] bg-muted px-2 py-0.5 text-center text-xs font-medium tabular-nums text-foreground">
                 {selection.actionWindowOpacity}%
               </span>
             </div>
@@ -589,7 +589,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   key={app}
                   className="flex items-center justify-between rounded-[8px] bg-muted px-3 py-2 text-sm"
                 >
-                  <span className="font-mono text-[13px]">{app}</span>
+                  <span className="text-sm">{app}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -627,7 +627,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
 
             {editingAction.id === 'search' ? (
               <div className="space-y-3">
-                <label className="block text-xs text-muted-foreground">{t('selection.searchEngine')}</label>
+                <label className="block text-sm font-medium text-foreground">{t('selection.searchEngine')}</label>
                 <select
                   value={editingAction.searchEngine || 'bing'}
                   onChange={(e) => setEditingAction({ ...editingAction, searchEngine: e.target.value })}
@@ -642,7 +642,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
             ) : (
               <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-xs text-muted-foreground">{t('selection.actionName')}</label>
+                  <label className="mb-1.5 block text-sm font-medium text-foreground">{t('selection.actionName')}</label>
                   <input
                     type="text"
                     value={editingAction.name}
@@ -651,7 +651,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-muted-foreground">{t('selection.actionIcon')}</label>
+                  <label className="mb-1.5 block text-sm font-medium text-foreground">{t('selection.actionIcon')}</label>
                   <div className="flex flex-wrap gap-1.5">
                     {SELECTABLE_ACTION_ICONS.map((iconName) => (
                       <button
@@ -670,7 +670,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-muted-foreground">{t('selection.actionPrompt')}</label>
+                  <label className="mb-1.5 block text-sm font-medium text-foreground">{t('selection.actionPrompt')}</label>
                   <textarea
                     rows={4}
                     value={editingAction.prompt || ''}
@@ -681,7 +681,7 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   <p className="mt-1 text-xs text-muted-foreground">{t('selection.actionPromptHint')}</p>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-muted-foreground">{t('selection.actionModel')}</label>
+                  <label className="mb-1.5 block text-sm font-medium text-foreground">{t('selection.actionModel')}</label>
                   <select
                     value={modelValue(editingAction.model)}
                     onChange={(e) =>
