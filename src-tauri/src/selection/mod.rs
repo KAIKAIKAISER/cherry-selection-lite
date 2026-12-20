@@ -29,6 +29,10 @@ pub struct ActionTriggerPayload {
     pub program_name: String,
     pub model_provider_id: Option<String>,
     pub model_id: Option<String>,
+    #[serde(default)]
+    pub image_base64: Option<String>,
+    #[serde(default)]
+    pub image_mime: Option<String>,
 }
 
 pub fn init_selection_monitor(app: AppHandle, config: Arc<RwLock<AppConfig>>) {

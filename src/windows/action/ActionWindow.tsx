@@ -52,14 +52,64 @@ function detectDefaultTargetLang(text: string, preferred: string, alter: string)
   return preferred
 }
 
-function buildBuiltinPrompt(actionId: string, selectedText: string, targetLangName?: string): {
+function buildBuiltinPrompt(
+  actionId: string,
+  selectedText: string,
+  targetLangName?: string,
+  hasImage?: boolean
+): {
   system: string
   user: string
 } {
+  if (hasImage) {
+    switch (actionId) {
+      case 'translate':
+        return {
+          system: `You are a professional translator. Accurately read all visible text in the screenshot and translate it naturally into ${targetLangName || 'Simplified Chinese'}. Output only the translated text without extra explanation or quotes.`,
+          user: `Translate all text in this screenshot into ${targetLangName || 'Simplified Chinese'}.`,
+        }
+      case 'ocr':
+        return {
+          system:
+            'You are a precise OCR engine. Extract all visible text from the screenshot verbatim, preserving formatting, line breaks, tables, and code blocks. Output only the extracted text without extra commentary.',
+          user: 'Extract all text from this screenshot.',
+        }
+      case 'explain':
+        return {
+          system:
+            'You are a knowledgeable assistant. Analyze and explain the content shown in the screenshot clearly, concisely, and accurately in the same language as the screenshot context (or Chinese if ambiguous). Break down key concepts if helpful.',
+          user: 'Explain what is shown in this screenshot.',
+        }
+      case 'summary':
+        return {
+          system:
+            'You are an expert editor. Summarize the key points visible in the screenshot cleanly using concise bullet points.',
+          user: 'Summarize the key points in this screenshot.',
+        }
+      case 'refine':
+        return {
+          system:
+            'You are a writing assistant. Read and refine the text shown in the screenshot to improve clarity, fluency, and grammar while preserving its original meaning and language.',
+          user: 'Refine the text shown in this screenshot.',
+        }
+      default:
+        return {
+          system: 'You are a helpful multimodal AI assistant.',
+          user: 'Analyze this screenshot.',
+        }
+    }
+  }
+
   switch (actionId) {
     case 'translate':
       return {
         system: `You are a professional translator. Translate the user's text accurately and naturally into ${targetLangName || 'Simplified Chinese'}. Output only the translated text without extra explanation or quotes.`,
+        user: selectedText,
+      }
+    case 'ocr':
+      return {
+        system:
+          'You are a text extraction assistant. Extract and preserve the provided text verbatim, maintaining formatting, line breaks, tables, and code blocks.',
         user: selectedText,
       }
     case 'explain':
@@ -98,6 +148,7 @@ export const ActionWindow: FC = () => {
   const [opacity, setOpacity] = useState(100)
   const [showOpacitySlider, setShowOpacitySlider] = useState(false)
   const [showOriginal, setShowOriginal] = useState(false)
+  const [showScreenshot, setShowScreenshot] = useState(true)
   const [originalCopied, setOriginalCopied] = useState(false)
 
   const [targetLang, setTargetLang] = useState('zh-CN')
@@ -115,6 +166,7 @@ export const ActionWindow: FC = () => {
   const activeSessionRef = useRef<string>('')
   const lastTriggeredIdRef = useRef<string>('')
   const scrollRef = useRef<HTMLDivElement>(null)
+  const stickToBottomRef = useRef(true)
   const resizeTimerRef = useRef<number | null>(null)
   const configRef = useRef(config)
   configRef.current = config
@@ -173,29 +225,51 @@ export const ActionWindow: FC = () => {
 
       const sid = `${payload.sessionId}-${Date.now()}`
       activeSessionRef.current = sid
+      stickToBottomRef.current = true
       setIsLoading(true)
       setErrorMsg(null)
       setStreamText('')
       setStreamReasoning('')
 
+      const hasImage = Boolean(payload.imageBase64)
       const langObj = LANGUAGES.find((l) => l.code === chosenTargetLang)
       let systemPrompt: string
       let initialUserText: string
 
       if (!payload.isBuiltIn && payload.prompt?.trim()) {
         systemPrompt = 'You are a helpful AI assistant.'
-        if (payload.prompt.includes('{{text}}')) {
+        if (hasImage && !payload.selectedText) {
+          initialUserText = payload.prompt.includes('{{text}}')
+            ? payload.prompt.replaceAll('{{text}}', '').trim()
+            : payload.prompt.trim()
+        } else if (payload.prompt.includes('{{text}}')) {
           initialUserText = payload.prompt.replaceAll('{{text}}', payload.selectedText)
         } else {
           initialUserText = `${payload.prompt.trim()}\n\n${payload.selectedText}`
         }
       } else {
-        const built = buildBuiltinPrompt(payload.actionId, payload.selectedText, langObj?.enName)
+        const built = buildBuiltinPrompt(payload.actionId, payload.selectedText, langObj?.enName, hasImage)
         systemPrompt = built.system
         initialUserText = built.user
       }
 
-      const messages = [{ role: 'user', content: initialUserText }]
+      const messages: Array<{
+        role: string
+        content: string
+        imageBase64?: string
+        imageMime?: string
+      }> = [
+        {
+          role: 'user',
+          content: initialUserText,
+          ...(payload.imageBase64
+            ? {
+                imageBase64: payload.imageBase64,
+                imageMime: payload.imageMime || 'image/png',
+              }
+            : {}),
+        },
+      ]
       if (history && history.length > 0) {
         for (const msg of history) {
           messages.push({ role: msg.role, content: msg.content })
@@ -210,7 +284,7 @@ export const ActionWindow: FC = () => {
             modelId: resolved.modelId,
             systemPrompt,
             messages,
-            enableWebSearch: useWebSearch,
+            enableWebSearch: payload.imageBase64 ? false : useWebSearch,
           },
         })
       } catch (err) {
@@ -229,7 +303,9 @@ export const ActionWindow: FC = () => {
       lastTriggeredIdRef.current = payload.sessionId
 
       setAction(payload)
+      stickToBottomRef.current = true
       setShowOriginal(false)
+      setShowScreenshot(Boolean(payload.imageBase64))
       setShowOpacitySlider(false)
       setModelOverride(null)
       setFollowUpHistory([])
@@ -238,11 +314,14 @@ export const ActionWindow: FC = () => {
       const activeCfg = configRef.current ?? (await invoke<NonNullable<typeof config>>('get_config'))
       setIsPinned(activeCfg.selection.autoPin)
       setOpacity(activeCfg.selection.actionWindowOpacity)
-      const autoTarget = detectDefaultTargetLang(
-        payload.selectedText,
-        activeCfg.translate.preferredLang,
-        activeCfg.translate.alterLang
-      )
+      const autoTarget =
+        payload.imageBase64 && !payload.selectedText
+          ? activeCfg.translate.preferredLang
+          : detectDefaultTargetLang(
+              payload.selectedText,
+              activeCfg.translate.preferredLang,
+              activeCfg.translate.alterLang
+            )
       setTargetLang(autoTarget)
 
       const initialPreferred =
@@ -252,7 +331,7 @@ export const ActionWindow: FC = () => {
             ? activeCfg.selection.translateModel
             : undefined
       const resolvedInitial = resolveEffectiveModel(activeCfg, initialPreferred)
-      const initialWeb = Boolean(resolvedInitial?.enableWebSearch)
+      const initialWeb = payload.imageBase64 ? false : Boolean(resolvedInitial?.enableWebSearch)
       setWebSearchEnabled(initialWeb)
 
       void runLlmSession(payload, autoTarget, null, [], activeCfg, initialWeb)
@@ -295,6 +374,12 @@ export const ActionWindow: FC = () => {
       void unlistenErr.then((u) => u())
     }
   }, [runLlmSession])
+
+  useEffect(() => {
+    if (isLoading && stickToBottomRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
+  }, [streamText, streamReasoning, isLoading])
 
   useEffect(() => {
     const onFocus = () => setIsWindowFocus(true)
@@ -457,7 +542,7 @@ export const ActionWindow: FC = () => {
           )}
 
           <div className="relative flex items-center gap-0.5">
-            {!isTranslate && (
+            {!isTranslate && !action?.imageBase64 && (
               <button
                 type="button"
                 onClick={handleToggleWebSearch}
@@ -529,6 +614,10 @@ export const ActionWindow: FC = () => {
         {/* Main Scroll Content */}
         <div
           ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 44
+          }}
           className="relative flex flex-1 flex-col overflow-y-auto px-4 pt-3.5 pb-14 text-sm select-text"
         >
           {/* Translate Language Bar */}
@@ -598,12 +687,37 @@ export const ActionWindow: FC = () => {
             </div>
           )}
 
+          {/* Screenshot Collapsible */}
+          {action?.imageBase64 && (
+            <div className="mb-2.5 flex w-full flex-col">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowScreenshot((v) => !v)}
+                  className="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <span>{showScreenshot ? t('window.screenshotHide') : t('window.screenshotShow')}</span>
+                  <ChevronDown size={13} className={`transition-transform ${showScreenshot ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
+              {showScreenshot && (
+                <div className="animate-fade-in mt-1.5 flex justify-center rounded-xl border border-border/70 bg-muted/40 p-2">
+                  <img
+                    src={`data:${action.imageMime || 'image/png'};base64,${action.imageBase64}`}
+                    alt=""
+                    className="max-h-40 w-auto max-w-full rounded-lg border border-border/70 object-contain shadow-xs"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Streaming / Result Body */}
           {isLoading && !streamText && !streamReasoning && (
             <div className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-muted/30 px-3.5 py-3 text-xs text-muted-foreground">
               <Loader2 size={15} className="animate-spin text-primary" />
               <span>
-                {webSearchEnabled && !isTranslate
+                {webSearchEnabled && !isTranslate && !action?.imageBase64
                   ? t('window.searchingStreaming')
                   : t('window.thinkingStreaming')}
               </span>

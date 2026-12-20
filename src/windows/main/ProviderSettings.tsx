@@ -54,6 +54,10 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
 
   const helpRef = useRef<HTMLDivElement>(null)
   const menuContainerRef = useRef<HTMLDivElement>(null)
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
+  const testReqIdRef = useRef(0)
+  const fetchReqIdRef = useRef(0)
 
   useEffect(() => {
     if (!showHelp && !openMenuModelId) return
@@ -104,9 +108,15 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
   }, [currentProvider])
 
   const selectProvider = (id: string) => {
+    selectedIdRef.current = id
+    testReqIdRef.current++
+    fetchReqIdRef.current++
     setSelectedId(id)
+    setTesting(false)
+    setFetchingModels(false)
     setTestResult(null)
     setFetchError(null)
+    setFetchedModels(null)
     setShowHostDetails(false)
     setAddingModel(false)
     setNewModelId('')
@@ -151,6 +161,8 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
 
   const handleTest = async () => {
     if (!currentProvider) return
+    const targetId = currentProvider.id
+    const reqId = ++testReqIdRef.current
     setTesting(true)
     setTestResult(null)
     const startedAt = performance.now()
@@ -164,17 +176,23 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
         },
         modelId: firstModel,
       })
+      if (selectedIdRef.current !== targetId || testReqIdRef.current !== reqId) return
       const ms = Math.round(performance.now() - startedAt)
       setTestResult({ ok: true, text: t('providers.testOk'), durationMs: ms })
     } catch (err) {
+      if (selectedIdRef.current !== targetId || testReqIdRef.current !== reqId) return
       setTestResult({ ok: false, text: String(err) })
     } finally {
-      setTesting(false)
+      if (selectedIdRef.current === targetId && testReqIdRef.current === reqId) {
+        setTesting(false)
+      }
     }
   }
 
   const handleFetchModels = async () => {
     if (!currentProvider) return
+    const targetId = currentProvider.id
+    const reqId = ++fetchReqIdRef.current
     setFetchingModels(true)
     setFetchError(null)
     try {
@@ -185,14 +203,18 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
           apiHost: currentProvider.apiHost.trim(),
         },
       })
+      if (selectedIdRef.current !== targetId || fetchReqIdRef.current !== reqId) return
       const existingSet = new Set(currentProvider.models.map((m) => m.id))
       setSelectedRemoteIds(existingSet)
       setFetchedModels(list)
       setModelSearch('')
     } catch (err) {
+      if (selectedIdRef.current !== targetId || fetchReqIdRef.current !== reqId) return
       setFetchError(String(err))
     } finally {
-      setFetchingModels(false)
+      if (selectedIdRef.current === targetId && fetchReqIdRef.current === reqId) {
+        setFetchingModels(false)
+      }
     }
   }
 
@@ -525,84 +547,90 @@ export const ProviderSettings: FC<Props> = ({ config, onUpdate, t }) => {
               ref={menuContainerRef}
               className="divide-y divide-border rounded-[10px] border border-border bg-background/40"
             >
-              {currentProvider.models.map((m, idx) => {
-                const menuOpen = openMenuModelId === m.id
-                const openUpward = currentProvider.models.length > 2 && idx >= currentProvider.models.length - 2
-                return (
-                  <div
-                    key={m.id}
-                    className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2 transition-colors first:rounded-t-[9px] last:rounded-b-[9px] hover:bg-muted/35"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-foreground">{m.name}</div>
-                      {m.name !== m.id && (
-                        <div className="truncate text-xs text-muted-foreground">
-                          {m.id}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        title={m.enableWebSearch ? t('providers.webSearchOn') : t('providers.webSearchOff')}
-                        onClick={() =>
-                          patchProvider(currentProvider.id, {
-                            models: currentProvider.models.map((item) =>
-                              item.id === m.id
-                                ? { ...item, enableWebSearch: !item.enableWebSearch }
-                                : item
-                            ),
-                          })
-                        }
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
-                          m.enableWebSearch
-                            ? 'bg-primary/12 text-primary dark:bg-primary/20 dark:text-emerald-400'
-                            : 'bg-muted text-muted-foreground hover:bg-accent hover:text-foreground'
-                        }`}
-                      >
-                        <Globe size={12} strokeWidth={1.75} />
-                        <span>
-                          {m.enableWebSearch
-                            ? t('providers.webSearchBadgeOn')
-                            : t('providers.webSearchBadgeOff')}
-                        </span>
-                      </button>
-
-                      <div className="relative">
-                        <button
-                          type="button"
-                          aria-label={t('providers.moreActions')}
-                          onClick={() => setOpenMenuModelId(menuOpen ? null : m.id)}
-                          className="flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          <MoreHorizontal size={15} strokeWidth={1.75} />
-                        </button>
-                        {menuOpen && (
-                          <div
-                            className={`animate-fade-in absolute right-0 z-30 min-w-[128px] rounded-[10px] border border-border bg-popover p-1 shadow-lg ${
-                              openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuModelId(null)
-                                patchProvider(currentProvider.id, {
-                                  models: currentProvider.models.filter((item) => item.id !== m.id),
-                                })
-                              }}
-                              className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-sm font-medium text-error transition-colors hover:bg-error-subtle"
-                            >
-                              <Trash2 size={14} strokeWidth={1.75} />
-                              <span>{t('providers.deleteModel')}</span>
-                            </button>
+              {currentProvider.models.length === 0 ? (
+                <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+                  {t('providers.noModels')}
+                </div>
+              ) : (
+                currentProvider.models.map((m, idx) => {
+                  const menuOpen = openMenuModelId === m.id
+                  const openUpward = currentProvider.models.length > 2 && idx >= currentProvider.models.length - 2
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2 transition-colors first:rounded-t-[9px] last:rounded-b-[9px] hover:bg-muted/35"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-foreground">{m.name}</div>
+                        {m.name !== m.id && (
+                          <div className="truncate text-xs text-muted-foreground">
+                            {m.id}
                           </div>
                         )}
                       </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          title={m.enableWebSearch ? t('providers.webSearchOn') : t('providers.webSearchOff')}
+                          onClick={() =>
+                            patchProvider(currentProvider.id, {
+                              models: currentProvider.models.map((item) =>
+                                item.id === m.id
+                                  ? { ...item, enableWebSearch: !item.enableWebSearch }
+                                  : item
+                              ),
+                            })
+                          }
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                            m.enableWebSearch
+                              ? 'bg-primary/12 text-primary dark:bg-primary/20 dark:text-emerald-400'
+                              : 'bg-muted text-muted-foreground hover:bg-accent hover:text-foreground'
+                          }`}
+                        >
+                          <Globe size={12} strokeWidth={1.75} />
+                          <span>
+                            {m.enableWebSearch
+                              ? t('providers.webSearchBadgeOn')
+                              : t('providers.webSearchBadgeOff')}
+                          </span>
+                        </button>
+
+                        <div className="relative">
+                          <button
+                            type="button"
+                            aria-label={t('providers.moreActions')}
+                            onClick={() => setOpenMenuModelId(menuOpen ? null : m.id)}
+                            className="flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            <MoreHorizontal size={15} strokeWidth={1.75} />
+                          </button>
+                          {menuOpen && (
+                            <div
+                              className={`animate-fade-in absolute right-0 z-30 min-w-[128px] rounded-[10px] border border-border bg-popover p-1 shadow-lg ${
+                                openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuModelId(null)
+                                  patchProvider(currentProvider.id, {
+                                    models: currentProvider.models.filter((item) => item.id !== m.id),
+                                  })
+                                }}
+                                className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-sm font-medium text-error transition-colors hover:bg-error-subtle"
+                              >
+                                <Trash2 size={14} strokeWidth={1.75} />
+                                <span>{t('providers.deleteModel')}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                )
-              })}
+                  )
+                })
+              )}
             </div>
           </div>
         </div>

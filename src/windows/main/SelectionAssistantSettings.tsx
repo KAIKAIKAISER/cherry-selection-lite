@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import {
   ArrowDown,
   ArrowUp,
+  Camera,
   CheckCircle2,
   Circle,
   Command,
@@ -186,14 +187,24 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">{t('selection.desc')}</p>
         </div>
-        <button
-          type="button"
-          onClick={() => void invoke('open_test_toolbar')}
-          className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
-        >
-          <FlaskConical size={15} strokeWidth={1.75} className="text-primary" />
-          <span>{t('selection.testToolbar')}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void invoke('start_screenshot_capture', { hideMainFirst: true })}
+            className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
+          >
+            <Camera size={15} strokeWidth={1.75} className="text-primary" />
+            <span>{t('selection.captureNow')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void invoke('open_test_toolbar')}
+            className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-border bg-card px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
+          >
+            <FlaskConical size={15} strokeWidth={1.75} className="text-primary" />
+            <span>{t('selection.testToolbar')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Live Preview Showcase */}
@@ -366,6 +377,43 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
               )}
             </div>
           </div>
+        </div>
+
+        {/* Screenshot AI */}
+        <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
+          <div className="flex h-[60px] items-center justify-between gap-4 px-4">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Camera size={16} strokeWidth={1.75} className="shrink-0 text-muted-foreground" />
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium text-foreground">
+                  {t('selection.screenshotEnabled')}
+                </div>
+                <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {t('selection.screenshotEnabledDesc')}
+                </div>
+              </div>
+            </div>
+            <Switch
+              checked={selection.screenshotEnabled ?? true}
+              onChange={(screenshotEnabled) => patchSelection({ screenshotEnabled })}
+            />
+          </div>
+
+          {(selection.screenshotEnabled ?? true) && (
+            <div className="flex h-[48px] items-center justify-between gap-4 px-4">
+              <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+                <Command size={16} strokeWidth={1.75} className="text-muted-foreground" />
+                <span>{t('selection.screenshotShortcut')}</span>
+              </span>
+              <input
+                type="text"
+                value={selection.screenshotShortcut ?? 'Alt+Shift+S'}
+                onChange={(e) => patchSelection({ screenshotShortcut: e.target.value })}
+                placeholder="Alt+Shift+S"
+                className="h-[34px] w-44 rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+              />
+            </div>
+          )}
         </div>
 
         {/* Default Models (Adjacent to Trigger Mode) */}

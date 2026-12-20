@@ -42,6 +42,10 @@ impl LlmManager {
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub image_base64: Option<String>,
+    #[serde(default)]
+    pub image_mime: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,26 +210,57 @@ pub fn detect_system_proxy_display() -> Option<String> {
     })
 }
 
+static HTTP_CLIENT_CACHE: Mutex<Option<(String, Client)>> = Mutex::new(None);
+
 pub fn build_http_client(proxy_url: &str) -> Result<Client, String> {
+    let trimmed = proxy_url.trim();
+    let (cache_key, mode) = if trimmed.eq_ignore_ascii_case("direct") {
+        ("direct".to_string(), 0u8)
+    } else if !trimmed.is_empty() {
+        (format!("custom:{trimmed}"), 1u8)
+    } else if let Some(sys_proxy) = read_windows_system_proxy() {
+        (format!("sys:{sys_proxy}"), 2u8)
+    } else {
+        ("none".to_string(), 3u8)
+    };
+
+    {
+        let cache = HTTP_CLIENT_CACHE.lock();
+        if let Some((ref key, ref client)) = *cache {
+            if key == &cache_key {
+                return Ok(client.clone());
+            }
+        }
+    }
+
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(180));
 
-    let trimmed = proxy_url.trim();
-    if trimmed.eq_ignore_ascii_case("direct") {
-        builder = builder.no_proxy();
-    } else if !trimmed.is_empty() {
-        let proxy = Proxy::all(trimmed).map_err(|e| format!("Invalid proxy URL: {e}"))?;
-        builder = builder.proxy(proxy);
-    } else if let Some(sys_proxy) = read_windows_system_proxy() {
-        if let Ok(proxy) = Proxy::all(&sys_proxy) {
+    match mode {
+        0 => {
+            builder = builder.no_proxy();
+        }
+        1 => {
+            let proxy = Proxy::all(trimmed).map_err(|e| format!("Invalid proxy URL: {e}"))?;
             builder = builder.proxy(proxy);
         }
+        2 => {
+            if let Some(sys_proxy) = cache_key.strip_prefix("sys:") {
+                if let Ok(proxy) = Proxy::all(sys_proxy) {
+                    builder = builder.proxy(proxy);
+                }
+            }
+        }
+        _ => {}
     }
 
-    builder
+    let client = builder
         .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+    *HTTP_CLIENT_CACHE.lock() = Some((cache_key, client.clone()));
+    Ok(client)
 }
 
 fn is_local_host(api_host: &str) -> bool {
@@ -291,16 +326,23 @@ fn resolve_gemini_base(api_host: &str) -> String {
 
 fn resolve_gemini_stream_url(api_host: &str, model_id: &str, api_key: &str) -> String {
     let base = resolve_gemini_base(api_host);
-    format!("{base}/models/{model_id}:streamGenerateContent?alt=sse&key={api_key}")
+    format!(
+        "{base}/models/{model_id}:streamGenerateContent?alt=sse&key={}",
+        percent_encode(api_key)
+    )
 }
 
 fn resolve_gemini_models_url(api_host: &str, api_key: &str, page_token: Option<&str>) -> String {
     let base = resolve_gemini_base(api_host);
+    let enc_key = percent_encode(api_key);
     match page_token {
         Some(tok) if !tok.is_empty() => {
-            format!("{base}/models?pageSize=1000&pageToken={tok}&key={api_key}")
+            format!(
+                "{base}/models?pageSize=1000&pageToken={}&key={enc_key}",
+                percent_encode(tok)
+            )
         }
-        _ => format!("{base}/models?pageSize=1000&key={api_key}"),
+        _ => format!("{base}/models?pageSize=1000&key={enc_key}"),
     }
 }
 
@@ -489,8 +531,18 @@ async fn run_stream(
 
     let is_openrouter = provider.api_host.to_ascii_lowercase().contains("openrouter.ai");
     let is_openai_search_preview = model_id.to_ascii_lowercase().contains("search-preview");
-    let needs_bing_grounding =
-        enable_web_search && ptype != "anthropic" && ptype != "gemini" && !is_openrouter && !is_openai_search_preview;
+    let last_user_has_image = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.image_base64.as_ref())
+        .is_some();
+    let needs_bing_grounding = enable_web_search
+        && !last_user_has_image
+        && ptype != "anthropic"
+        && ptype != "gemini"
+        && !is_openrouter
+        && !is_openai_search_preview;
 
     let mut effective_system = system_prompt.unwrap_or("").to_string();
     if needs_bing_grounding {
@@ -511,11 +563,33 @@ async fn run_stream(
     let response = match ptype {
         "anthropic" => {
             let url = resolve_anthropic_url(&provider.api_host, "/messages");
+            let anthropic_msgs: Vec<Value> = messages
+                .iter()
+                .map(|m| {
+                    if let Some(ref b64) = m.image_base64 {
+                        let mime = m.image_mime.as_deref().unwrap_or("image/png");
+                        let mut blocks = vec![json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime,
+                                "data": b64
+                            }
+                        })];
+                        if !m.content.trim().is_empty() {
+                            blocks.push(json!({ "type": "text", "text": m.content }));
+                        }
+                        json!({ "role": m.role, "content": blocks })
+                    } else {
+                        json!({ "role": m.role, "content": m.content })
+                    }
+                })
+                .collect();
             let mut body = json!({
                 "model": model_id,
                 "max_tokens": 4096,
                 "stream": true,
-                "messages": messages,
+                "messages": anthropic_msgs,
             });
             if !effective_system.trim().is_empty() {
                 body["system"] = json!(effective_system);
@@ -543,9 +617,22 @@ async fn run_stream(
                 .iter()
                 .map(|m| {
                     let role = if m.role == "assistant" { "model" } else { "user" };
+                    let mut parts = Vec::new();
+                    if let Some(ref b64) = m.image_base64 {
+                        let mime = m.image_mime.as_deref().unwrap_or("image/png");
+                        parts.push(json!({
+                            "inline_data": {
+                                "mime_type": mime,
+                                "data": b64
+                            }
+                        }));
+                    }
+                    if !m.content.trim().is_empty() || parts.is_empty() {
+                        parts.push(json!({ "text": m.content }));
+                    }
                     json!({
                         "role": role,
-                        "parts": [{ "text": m.content }]
+                        "parts": parts
                     })
                 })
                 .collect();
@@ -574,7 +661,22 @@ async fn run_stream(
                 full_msgs.push(json!({ "role": "system", "content": effective_system }));
             }
             for m in messages {
-                full_msgs.push(json!({ "role": m.role, "content": m.content }));
+                if let Some(ref b64) = m.image_base64 {
+                    let mime = m.image_mime.as_deref().unwrap_or("image/png");
+                    let mut parts = Vec::new();
+                    if !m.content.trim().is_empty() {
+                        parts.push(json!({ "type": "text", "text": m.content }));
+                    }
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{mime};base64,{b64}")
+                        }
+                    }));
+                    full_msgs.push(json!({ "role": m.role, "content": parts }));
+                } else {
+                    full_msgs.push(json!({ "role": m.role, "content": m.content }));
+                }
             }
             let mut body = json!({
                 "model": model_id,
@@ -1004,7 +1106,10 @@ pub async fn test_connection(
         }
         "gemini" => {
             let base = resolve_gemini_base(&provider.api_host);
-            let url = format!("{base}/models/{chosen_model}:generateContent?key={api_key}");
+            let url = format!(
+                "{base}/models/{chosen_model}:generateContent?key={}",
+                percent_encode(api_key)
+            );
             client
                 .post(&url)
                 .header("x-goog-api-key", api_key)

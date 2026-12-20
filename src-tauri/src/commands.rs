@@ -1,16 +1,22 @@
 use crate::config::{save_config_to_disk, AppConfig, ModelConfig, ProviderConfig};
 use crate::llm::{self, ChatMessage, LlmManager};
+use crate::screenshot::{
+    self, crop_rgba_region, crop_to_png_base64, CapturedMonitor, ScreenshotPreviewPayload,
+};
 use crate::selection::{
     clamp_action_position, hide_toolbar_window, show_toolbar_with_payload,
     trigger_manual_capture, ActionTriggerPayload, ToolbarShowPayload,
 };
 use crate::tray::update_tray_labels;
-use crate::windows_mgr::{ensure_action_window, open_or_focus_main_window, trim_process_memory};
-use arboard::Clipboard;
+use crate::windows_mgr::{
+    ensure_action_window, open_or_focus_main_window, open_screenshot_overlay, trim_process_memory,
+};
+use arboard::{Clipboard, ImageData};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
@@ -19,15 +25,26 @@ pub struct AppState {
     pub llm: Arc<LlmManager>,
     pub pending_toolbar: Mutex<Option<ToolbarShowPayload>>,
     pub pending_action: Mutex<Option<ActionTriggerPayload>>,
+    pub pending_screenshot: Mutex<Option<CapturedMonitor>>,
 }
 
 pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
+
+    let mut sel_sc: Option<Shortcut> = None;
     if config.selection.enabled && config.selection.trigger_mode == "shortcut" {
-        let shortcut = config.selection.shortcut.trim();
-        if let Ok(sc) = shortcut.parse::<Shortcut>() {
+        if let Ok(sc) = config.selection.shortcut.trim().parse::<Shortcut>() {
             let _ = gs.register(sc);
+            sel_sc = Some(sc);
+        }
+    }
+
+    if config.selection.screenshot_enabled {
+        if let Ok(sc) = config.selection.screenshot_shortcut.trim().parse::<Shortcut>() {
+            if sel_sc.map(|s| s != sc).unwrap_or(true) {
+                let _ = gs.register(sc);
+            }
         }
     }
 }
@@ -49,18 +66,43 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
 #[tauri::command]
 pub fn save_config(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     save_config_to_disk(&app, &config)?;
-    {
+    let prev = {
         let mut guard = state.config.write();
+        let old = guard.clone();
         *guard = config.clone();
+        old
+    };
+
+    let shortcut_changed = prev.selection.enabled != config.selection.enabled
+        || prev.selection.trigger_mode != config.selection.trigger_mode
+        || prev.selection.shortcut != config.selection.shortcut
+        || prev.selection.screenshot_enabled != config.selection.screenshot_enabled
+        || prev.selection.screenshot_shortcut != config.selection.screenshot_shortcut;
+    if shortcut_changed {
+        sync_global_shortcut(&app, &config);
     }
-    sync_global_shortcut(&app, &config);
-    sync_autostart(&app, config.general.autostart);
-    update_tray_labels(&app, &config);
-    let _ = app.emit("config:updated", config.clone());
+
+    if prev.general.autostart != config.general.autostart {
+        sync_autostart(&app, config.general.autostart);
+    }
+
+    if prev.selection.enabled != config.selection.enabled
+        || prev.general.language != config.general.language
+    {
+        update_tray_labels(&app, &config);
+    }
+
+    let sender_label = window.label().to_string();
+    for (label, _) in app.webview_windows() {
+        if label != sender_label {
+            let _ = app.emit_to(&label, "config:updated", config.clone());
+        }
+    }
     Ok(config)
 }
 
@@ -126,13 +168,13 @@ pub fn get_detected_system_proxy() -> Option<String> {
     llm::detect_system_proxy_display()
 }
 
-#[tauri::command]
-pub async fn open_action_window(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub fn open_action_window_internal(
+    app: &AppHandle,
+    state: &AppState,
     payload: ActionTriggerPayload,
+    follow_toolbar: bool,
 ) -> Result<(), String> {
-    hide_toolbar_window(&app);
+    hide_toolbar_window(app);
 
     *state.pending_action.lock() = Some(payload.clone());
 
@@ -148,13 +190,18 @@ pub async fn open_action_window(
         460
     };
 
-    let win = ensure_action_window(&app, w as f64, h as f64, cfg.selection.auto_pin)?;
+    let win = ensure_action_window(app, w as f64, h as f64, cfg.selection.auto_pin)?;
 
     let _ = win.set_size(LogicalSize::new(w as f64, h as f64));
     let scale = win.scale_factor().unwrap_or(1.0);
     let phys_w = (w as f64 * scale) as i32;
     let phys_h = (h as f64 * scale) as i32;
-    let (px, py) = clamp_action_position(&app, cfg.selection.follow_toolbar, phys_w, phys_h);
+    let (px, py) = clamp_action_position(
+        app,
+        follow_toolbar && cfg.selection.follow_toolbar,
+        phys_w,
+        phys_h,
+    );
 
     let _ = win.set_position(PhysicalPosition::new(px, py));
     let _ = win.set_always_on_top(cfg.selection.auto_pin);
@@ -163,6 +210,15 @@ pub async fn open_action_window(
     let _ = win.set_focus();
     let _ = app.emit_to("action", "selection:action-trigger", payload);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_action_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    payload: ActionTriggerPayload,
+) -> Result<(), String> {
+    open_action_window_internal(&app, &state, payload, true)
 }
 
 #[tauri::command]
@@ -218,6 +274,156 @@ pub fn copy_to_clipboard(text: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn show_settings_window(app: AppHandle) {
     open_or_focus_main_window(&app);
+}
+
+pub async fn trigger_screenshot_internal(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("screenshot") {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    hide_toolbar_window(&app);
+
+    let captured = tokio::task::spawn_blocking(screenshot::capture_active_monitor)
+        .await
+        .map_err(|e| format!("Screenshot worker error: {e}"))??;
+
+    let (mx, my, mw, mh) = (
+        captured.monitor_x,
+        captured.monitor_y,
+        captured.width,
+        captured.height,
+    );
+
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.pending_screenshot.lock() = Some(captured);
+    }
+
+    open_screenshot_overlay(&app, mx, my, mw, mh)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_screenshot_capture(
+    app: AppHandle,
+    hide_main_first: Option<bool>,
+) -> Result<(), String> {
+    if hide_main_first.unwrap_or(false) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.minimize();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+    }
+    trigger_screenshot_internal(app).await
+}
+
+#[tauri::command]
+pub fn get_screenshot_preview(state: State<'_, AppState>) -> Option<ScreenshotPreviewPayload> {
+    let guard = state.pending_screenshot.lock();
+    guard.as_ref().map(|cap| ScreenshotPreviewPayload {
+        width: cap.width,
+        height: cap.height,
+        data_url: cap.preview_data_url.clone(),
+    })
+}
+
+#[tauri::command]
+pub async fn cancel_screenshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    *state.pending_screenshot.lock() = None;
+    if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_screenshot_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let (rgba, cw, ch) = {
+        let guard = state.pending_screenshot.lock();
+        let cap = guard
+            .as_ref()
+            .ok_or_else(|| "No active screenshot buffer".to_string())?;
+        crop_rgba_region(cap, x, y, width, height)?
+    };
+
+    let mut cb = Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+    cb.set_image(ImageData {
+        width: cw as usize,
+        height: ch as usize,
+        bytes: Cow::Owned(rgba),
+    })
+    .map_err(|e| format!("Clipboard image write error: {e}"))?;
+
+    *state.pending_screenshot.lock() = None;
+    if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotActionRequest {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub session_id: String,
+    pub action_id: String,
+    pub action_name: String,
+    pub is_built_in: bool,
+    pub icon: Option<String>,
+    pub prompt: Option<String>,
+    pub model_provider_id: Option<String>,
+    pub model_id: Option<String>,
+}
+
+#[tauri::command]
+pub async fn submit_screenshot_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ScreenshotActionRequest,
+) -> Result<(), String> {
+    let b64 = {
+        let guard = state.pending_screenshot.lock();
+        let cap = guard
+            .as_ref()
+            .ok_or_else(|| "No active screenshot buffer".to_string())?;
+        crop_to_png_base64(cap, request.x, request.y, request.width, request.height)?
+    };
+
+    *state.pending_screenshot.lock() = None;
+    if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+
+    let payload = ActionTriggerPayload {
+        session_id: request.session_id,
+        action_id: request.action_id,
+        action_name: request.action_name,
+        is_built_in: request.is_built_in,
+        icon: request.icon,
+        prompt: request.prompt,
+        selected_text: String::new(),
+        program_name: "screenshot".to_string(),
+        model_provider_id: request.model_provider_id,
+        model_id: request.model_id,
+        image_base64: Some(b64),
+        image_mime: Some("image/png".to_string()),
+    };
+
+    open_action_window_internal(&app, &state, payload, false)
 }
 
 #[derive(Debug, Deserialize)]

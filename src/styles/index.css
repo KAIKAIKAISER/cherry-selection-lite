@@ -43,6 +43,8 @@
 }
 
 .dark {
+  --cs-primary: #10b981;
+  --cs-primary-foreground: #ffffff;
   --cs-success: #10b981;
   --cs-warning: oklch(0.828 0.189 84.429);
   --cs-error: oklch(0.704 0.191 22.216);

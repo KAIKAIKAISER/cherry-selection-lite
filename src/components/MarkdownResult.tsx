@@ -1,3 +1,4 @@
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { Brain, Check, ChevronDown, Copy } from 'lucide-react'
 import type { FC } from 'react'
 import { useState } from 'react'
@@ -76,6 +77,22 @@ export const MarkdownResult: FC<MarkdownResultProps> = ({ content, reasoning, th
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
+              a({ href, children, ...props }) {
+                return (
+                  <a
+                    {...props}
+                    href={href}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      if (href && /^https?:\/\//i.test(href)) {
+                        void openUrl(href)
+                      }
+                    }}
+                  >
+                    {children}
+                  </a>
+                )
+              },
               pre({ children }) {
                 return <>{children}</>
               },

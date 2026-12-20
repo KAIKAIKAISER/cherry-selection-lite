@@ -2,8 +2,9 @@ use crate::commands::AppState;
 use crate::config::AppConfig;
 use crate::selection::ToolbarShowPayload;
 use crate::windows_mgr::{ensure_toolbar_window, trim_process_memory};
-use arboard::Clipboard;
+use arboard::{Clipboard, ImageData};
 use parking_lot::{Mutex, RwLock};
+use std::borrow::Cow;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -52,6 +53,7 @@ static CTRL_HOLD_GEN: AtomicU64 = AtomicU64::new(0);
 static CTRL_IS_DOWN: AtomicBool = AtomicBool::new(false);
 static CTRL_COMBO_USED: AtomicBool = AtomicBool::new(false);
 static PENDING_CTRL_POS: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
+static CAPTURING: AtomicBool = AtomicBool::new(false);
 
 pub fn get_last_toolbar_pos() -> Option<(i32, i32)> {
     *LAST_TOOLBAR_POS.lock()
@@ -412,7 +414,11 @@ pub fn start_hook_thread(app: AppHandle, config: Arc<RwLock<AppConfig>>) {
 
                     match mode.as_str() {
                         "selected" => {
-                            try_capture_and_show(&app_worker, &cfg_worker, x, y, false);
+                            let app_t = app_worker.clone();
+                            let cfg_t = cfg_worker.clone();
+                            thread::spawn(move || {
+                                try_capture_and_show(&app_t, &cfg_t, x, y, false);
+                            });
                         }
                         "ctrlkey" => {
                             let already_long_held = CTRL_IS_DOWN.load(Ordering::SeqCst)
@@ -422,7 +428,11 @@ pub fn start_hook_thread(app: AppHandle, config: Arc<RwLock<AppConfig>>) {
                                     .unwrap_or(false);
                             if already_long_held {
                                 *PENDING_CTRL_POS.lock() = None;
-                                try_capture_and_show(&app_worker, &cfg_worker, x, y, false);
+                                let app_t = app_worker.clone();
+                                let cfg_t = cfg_worker.clone();
+                                thread::spawn(move || {
+                                    try_capture_and_show(&app_t, &cfg_t, x, y, false);
+                                });
                             } else {
                                 *PENDING_CTRL_POS.lock() = Some(((x, y), Instant::now()));
                             }
@@ -609,6 +619,22 @@ fn send_ctrl_c() {
     }
 }
 
+enum ClipboardBackup {
+    Text(String),
+    Image {
+        width: usize,
+        height: usize,
+        bytes: Vec<u8>,
+    },
+}
+
+struct CaptureGuard;
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        CAPTURING.store(false, Ordering::SeqCst);
+    }
+}
+
 fn try_capture_and_show(
     app: &AppHandle,
     config: &Arc<RwLock<AppConfig>>,
@@ -616,6 +642,14 @@ fn try_capture_and_show(
     cursor_y: i32,
     allow_own_window: bool,
 ) {
+    if CAPTURING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let _capture_guard = CaptureGuard;
+
     let (pid, exe_name) = foreground_process_info().unwrap_or((0, String::new()));
     if !allow_own_window && pid == std::process::id() {
         return;
@@ -631,7 +665,19 @@ fn try_capture_and_show(
         }
     }
 
-    let previous_clipboard = Clipboard::new().ok().and_then(|mut c| c.get_text().ok());
+    let previous_clipboard = Clipboard::new().ok().and_then(|mut c| {
+        if let Ok(text) = c.get_text() {
+            Some(ClipboardBackup::Text(text))
+        } else if let Ok(img) = c.get_image() {
+            Some(ClipboardBackup::Image {
+                width: img.width,
+                height: img.height,
+                bytes: img.bytes.into_owned(),
+            })
+        } else {
+            None
+        }
+    });
     let seq_before = unsafe { GetClipboardSequenceNumber() };
 
     thread::sleep(Duration::from_millis(20));
@@ -655,11 +701,26 @@ fn try_capture_and_show(
         .and_then(|mut c| c.get_text().ok())
         .unwrap_or_default();
 
-    // Restore original clipboard text so selection stays non-destructive
+    // Restore original clipboard (text or screenshot image) so selection stays non-destructive
     if let Some(prev) = previous_clipboard {
         thread::sleep(Duration::from_millis(25));
         if let Ok(mut c) = Clipboard::new() {
-            let _ = c.set_text(prev);
+            match prev {
+                ClipboardBackup::Text(t) => {
+                    let _ = c.set_text(t);
+                }
+                ClipboardBackup::Image {
+                    width,
+                    height,
+                    bytes,
+                } => {
+                    let _ = c.set_image(ImageData {
+                        width,
+                        height,
+                        bytes: Cow::Owned(bytes),
+                    });
+                }
+            }
         }
     }
 

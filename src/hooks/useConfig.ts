@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppConfig, ModelSelection, ProviderConfig } from '@/types/config'
 
 export function applyThemeClass(theme: 'system' | 'light' | 'dark') {
@@ -14,11 +14,28 @@ export function useConfig() {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [loading, setLoading] = useState(true)
 
+  const latestConfigRef = useRef<AppConfig | null>(null)
+  const pendingSaveRef = useRef<AppConfig | null>(null)
+  const saveTimerRef = useRef<number | null>(null)
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    const toSave = pendingSaveRef.current
+    if (toSave) {
+      pendingSaveRef.current = null
+      void invoke<AppConfig>('save_config', { config: toSave })
+    }
+  }, [])
+
   useEffect(() => {
     let mounted = true
     invoke<AppConfig>('get_config')
       .then((cfg) => {
         if (!mounted) return
+        latestConfigRef.current = cfg
         setConfig(cfg)
         applyThemeClass(cfg.general.theme)
         setLoading(false)
@@ -28,37 +45,59 @@ export function useConfig() {
       })
 
     const unlistenPromise = listen<AppConfig>('config:updated', (event) => {
+      // Ignore external broadcasts only if there is an unsaved local edit queued; otherwise sync cleanly
+      if (pendingSaveRef.current) return
+      latestConfigRef.current = event.payload
       setConfig(event.payload)
       applyThemeClass(event.payload.general.theme)
     })
 
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     const onSystemThemeChange = () => {
-      setConfig((prev) => {
-        if (prev) applyThemeClass(prev.general.theme)
-        return prev
-      })
+      const curr = latestConfigRef.current
+      if (curr) applyThemeClass(curr.general.theme)
     }
     mq.addEventListener('change', onSystemThemeChange)
 
+    const onBeforeUnload = () => flushPendingSave()
+    window.addEventListener('beforeunload', onBeforeUnload)
+
     return () => {
       mounted = false
+      flushPendingSave()
       mq.removeEventListener('change', onSystemThemeChange)
+      window.removeEventListener('beforeunload', onBeforeUnload)
       void unlistenPromise.then((unlisten) => unlisten())
     }
-  }, [])
+  }, [flushPendingSave])
 
-  const updateConfig = useCallback(async (updater: (prev: AppConfig) => AppConfig) => {
-    setConfig((prev) => {
-      if (!prev) return prev
-      const next = updater(prev)
+  const updateConfig = useCallback(
+    async (updater: (prev: AppConfig) => AppConfig) => {
+      const base = latestConfigRef.current
+      if (!base) return
+      const next = updater(base)
+      latestConfigRef.current = next
+      setConfig(next)
       applyThemeClass(next.general.theme)
-      void invoke<AppConfig>('save_config', { config: next })
-      return next
-    })
-  }, [])
+
+      pendingSaveRef.current = next
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        flushPendingSave()
+      }, 250)
+    },
+    [flushPendingSave]
+  )
 
   const saveFullConfig = useCallback(async (next: AppConfig) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    pendingSaveRef.current = null
+    latestConfigRef.current = next
     setConfig(next)
     applyThemeClass(next.general.theme)
     return invoke<AppConfig>('save_config', { config: next })

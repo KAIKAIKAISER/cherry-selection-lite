@@ -1,16 +1,19 @@
 mod commands;
 mod config;
 mod llm;
+mod screenshot;
 mod selection;
 mod tray;
 mod windows_mgr;
 
 use commands::{
-    close_action_window, copy_to_clipboard, fetch_provider_models, get_config,
-    get_detected_system_proxy, get_pending_action, get_pending_toolbar, hide_toolbar,
-    minimize_action_window, open_action_window, open_test_toolbar, pin_action_window,
-    resize_toolbar, save_action_window_size, save_config, show_settings_window, start_llm_stream,
-    stop_llm_stream, test_provider_connection, trigger_selection_capture, AppState,
+    cancel_screenshot, close_action_window, copy_screenshot_region, copy_to_clipboard,
+    fetch_provider_models, get_config, get_detected_system_proxy, get_pending_action,
+    get_pending_toolbar, get_screenshot_preview, hide_toolbar, minimize_action_window,
+    open_action_window, open_test_toolbar, pin_action_window, resize_toolbar,
+    save_action_window_size, save_config, show_settings_window, start_llm_stream,
+    start_screenshot_capture, stop_llm_stream, submit_screenshot_action, test_provider_connection,
+    trigger_screenshot_internal, trigger_selection_capture, AppState,
 };
 use config::load_config;
 use llm::LlmManager;
@@ -19,7 +22,7 @@ use selection::{init_selection_monitor, trigger_manual_capture};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
-use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -48,8 +51,27 @@ pub fn run() {
             let cfg_for_shortcut = config_arc.clone();
             app.handle().plugin(
                 tauri_plugin_global_shortcut::Builder::new()
-                    .with_handler(move |app, _shortcut, event| {
-                        if event.state() == ShortcutState::Pressed {
+                    .with_handler(move |app, shortcut, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        let (is_screenshot, screenshot_enabled) = {
+                            let cfg = cfg_for_shortcut.read();
+                            let matches = cfg
+                                .selection
+                                .screenshot_shortcut
+                                .trim()
+                                .parse::<Shortcut>()
+                                .map(|sc| sc == *shortcut)
+                                .unwrap_or(false);
+                            (matches, cfg.selection.screenshot_enabled)
+                        };
+                        if is_screenshot && screenshot_enabled {
+                            let app_clone = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = trigger_screenshot_internal(app_clone).await;
+                            });
+                        } else {
                             trigger_manual_capture(app.clone(), cfg_for_shortcut.clone());
                         }
                     })
@@ -61,6 +83,7 @@ pub fn run() {
                 llm: llm_arc,
                 pending_toolbar: Mutex::new(None),
                 pending_action: Mutex::new(None),
+                pending_screenshot: Mutex::new(None),
             });
 
             tray::setup_tray(&handle, config_arc.clone())?;
@@ -97,6 +120,11 @@ pub fn run() {
             save_action_window_size,
             copy_to_clipboard,
             show_settings_window,
+            start_screenshot_capture,
+            get_screenshot_preview,
+            cancel_screenshot,
+            copy_screenshot_region,
+            submit_screenshot_action,
             start_llm_stream,
             stop_llm_stream,
             fetch_provider_models,

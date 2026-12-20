@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { AppWindow, ExternalLink, Globe2, Network, Palette, Power } from 'lucide-react'
+import { AppWindow, ExternalLink, Globe2, Network, Palette, Power, RefreshCw } from 'lucide-react'
 import type { FC } from 'react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import AppLogo from '@/assets/logo.png'
 import { Switch } from '@/components/Switch'
 import type { TranslationKey } from '@/i18n'
@@ -17,10 +17,21 @@ interface Props {
 export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
   const { general } = config
   const [systemProxy, setSystemProxy] = useState<string | null>(null)
+  const [refreshingProxy, setRefreshingProxy] = useState(false)
+
+  const refreshSystemProxy = useCallback(async () => {
+    setRefreshingProxy(true)
+    try {
+      const detected = await invoke<string | null>('get_detected_system_proxy')
+      setSystemProxy(detected)
+    } finally {
+      setRefreshingProxy(false)
+    }
+  }, [])
 
   useEffect(() => {
-    void invoke<string | null>('get_detected_system_proxy').then(setSystemProxy)
-  }, [])
+    void refreshSystemProxy()
+  }, [refreshSystemProxy])
 
   const patchGeneral = (patch: Partial<AppConfig['general']>) => {
     onUpdate((prev) => ({
@@ -124,6 +135,16 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
               <span>
                 {systemProxy ? `${t('general.proxyDetected')}${systemProxy}` : t('general.proxyNone')}
               </span>
+              <button
+                type="button"
+                disabled={refreshingProxy}
+                onClick={() => void refreshSystemProxy()}
+                title={t('general.proxyRefresh')}
+                aria-label={t('general.proxyRefresh')}
+                className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                <RefreshCw size={12} strokeWidth={1.75} className={refreshingProxy ? 'animate-spin' : ''} />
+              </button>
             </div>
           )}
         </div>
@@ -138,7 +159,7 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-foreground">{t('general.about')}</span>
               <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-medium text-primary dark:bg-primary/20 dark:text-emerald-400">
-                v0.4.1
+                v0.5.0
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{t('general.aboutDesc')}</p>

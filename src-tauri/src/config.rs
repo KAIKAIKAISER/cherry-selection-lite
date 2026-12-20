@@ -1,7 +1,10 @@
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
+
+static CONFIG_IO_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +30,14 @@ fn default_ctrl_long_press_ms() -> u32 {
     600
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_screenshot_shortcut() -> String {
+    "Alt+Shift+S".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionSettings {
@@ -35,6 +46,10 @@ pub struct SelectionSettings {
     pub shortcut: String,
     #[serde(default = "default_ctrl_long_press_ms")]
     pub ctrl_long_press_ms: u32,
+    #[serde(default = "default_true")]
+    pub screenshot_enabled: bool,
+    #[serde(default = "default_screenshot_shortcut")]
+    pub screenshot_shortcut: String,
     pub compact: bool,
     pub auto_close: bool,
     pub auto_pin: bool,
@@ -114,6 +129,8 @@ impl Default for AppConfig {
                 trigger_mode: "selected".to_string(),
                 shortcut: "Alt+S".to_string(),
                 ctrl_long_press_ms: 600,
+                screenshot_enabled: true,
+                screenshot_shortcut: "Alt+Shift+S".to_string(),
                 compact: false,
                 auto_close: false,
                 auto_pin: false,
@@ -373,6 +390,7 @@ pub fn load_config(app: &AppHandle) -> AppConfig {
 }
 
 pub fn save_config_to_disk(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
+    let _guard = CONFIG_IO_LOCK.lock();
     let path = config_file_path(app)?;
     let tmp = path.with_extension("json.tmp");
     let json =

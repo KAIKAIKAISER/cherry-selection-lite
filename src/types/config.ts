@@ -19,6 +19,8 @@ export interface SelectionSettings {
   triggerMode: 'selected' | 'ctrlkey' | 'shortcut'
   shortcut: string
   ctrlLongPressMs?: number
+  screenshotEnabled?: boolean
+  screenshotShortcut?: string
   compact: boolean
   autoClose: boolean
   autoPin: boolean
@@ -91,6 +93,14 @@ export interface ActionTriggerPayload {
   programName: string
   modelProviderId?: string
   modelId?: string
+  imageBase64?: string
+  imageMime?: string
+}
+
+export interface ScreenshotPreviewPayload {
+  width: number
+  height: number
+  dataUrl: string
 }
 
 export interface LlmChunkEvent {

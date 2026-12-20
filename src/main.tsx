@@ -1,10 +1,20 @@
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource-variable/noto-sans-sc'
 import '@/styles/index.css'
-import { ActionWindow } from '@/windows/action/ActionWindow'
-import { SettingsApp } from '@/windows/main/SettingsApp'
-import { ToolbarApp } from '@/windows/toolbar/ToolbarApp'
+
+const SettingsApp = lazy(() =>
+  import('@/windows/main/SettingsApp').then((m) => ({ default: m.SettingsApp }))
+)
+const ToolbarApp = lazy(() =>
+  import('@/windows/toolbar/ToolbarApp').then((m) => ({ default: m.ToolbarApp }))
+)
+const ActionWindow = lazy(() =>
+  import('@/windows/action/ActionWindow').then((m) => ({ default: m.ActionWindow }))
+)
+const ScreenshotOverlay = lazy(() =>
+  import('@/windows/screenshot/ScreenshotOverlay').then((m) => ({ default: m.ScreenshotOverlay }))
+)
 
 const params = new URLSearchParams(window.location.search)
 const windowKind = params.get('window') || 'main'
@@ -15,9 +25,15 @@ function renderApp() {
       return <ToolbarApp />
     case 'action':
       return <ActionWindow />
+    case 'screenshot':
+      return <ScreenshotOverlay />
     default:
       return <SettingsApp />
   }
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode>{renderApp()}</StrictMode>)
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <Suspense fallback={null}>{renderApp()}</Suspense>
+  </StrictMode>
+)

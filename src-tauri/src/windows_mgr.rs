@@ -1,7 +1,17 @@
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use std::sync::OnceLock;
+use tauri::image::Image;
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[cfg(windows)]
 const WEBVIEW_LOW_MEM_ARGS: &str = "--disable-gpu --renderer-process-limit=1 --disable-background-networking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate";
+
+static CACHED_ICON: OnceLock<Option<Image<'static>>> = OnceLock::new();
+
+pub fn app_icon() -> Option<Image<'static>> {
+    CACHED_ICON
+        .get_or_init(|| Image::from_bytes(include_bytes!("../icons/128x128.png")).ok())
+        .clone()
+}
 
 pub fn trim_process_memory() {
     #[cfg(windows)]
@@ -35,7 +45,7 @@ pub fn open_or_focus_main_window(app: &AppHandle) {
     let builder = builder.additional_browser_args(WEBVIEW_LOW_MEM_ARGS);
 
     if let Ok(win) = builder.build() {
-        if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+        if let Some(icon) = app_icon() {
             let _ = win.set_icon(icon);
         }
         let _ = win.show();
@@ -101,8 +111,46 @@ pub fn ensure_action_window(
     let win = builder
         .build()
         .map_err(|e| format!("Failed to create action window: {e}"))?;
-    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+    if let Some(icon) = app_icon() {
         let _ = win.set_icon(icon);
     }
+    Ok(win)
+}
+
+pub fn open_screenshot_overlay(
+    app: &AppHandle,
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: u32,
+    phys_h: u32,
+) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("screenshot") {
+        let _ = existing.destroy();
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "screenshot",
+        WebviewUrl::App("index.html?window=screenshot".into()),
+    )
+    .title("Screenshot Overlay")
+    .decorations(false)
+    .transparent(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .visible(false);
+
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(WEBVIEW_LOW_MEM_ARGS);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to create screenshot overlay: {e}"))?;
+    let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
+    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    let _ = win.show();
+    let _ = win.set_focus();
     Ok(win)
 }
