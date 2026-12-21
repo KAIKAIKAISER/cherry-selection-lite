@@ -105,9 +105,11 @@ export interface WindowRect {
 }
 
 export interface ScreenshotPreviewPayload {
+  captureId: number
   width: number
   height: number
-  dataUrl: string
+  cursorX: number
+  cursorY: number
   windows: WindowRect[]
 }
 

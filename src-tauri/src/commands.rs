@@ -10,7 +10,8 @@ use crate::selection::{
 };
 use crate::tray::update_tray_labels;
 use crate::windows_mgr::{
-    ensure_action_window, open_or_focus_main_window, open_screenshot_overlay, trim_process_memory,
+    ensure_action_window, open_or_focus_main_window, prepare_screenshot_overlay,
+    reveal_screenshot_overlay, trim_process_memory,
 };
 use arboard::{Clipboard, ImageData};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -18,8 +19,13 @@ use base64::Engine;
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
+
+static SCREENSHOT_CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
+static SCREENSHOT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SCREENSHOT_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
@@ -298,18 +304,63 @@ pub async fn show_settings_window(app: AppHandle) {
     open_or_focus_main_window(&app);
 }
 
+fn hide_and_schedule_screenshot_cleanup(app: &AppHandle, state: &AppState) {
+    SCREENSHOT_ACTIVE.store(false, Ordering::SeqCst);
+    *state.pending_screenshot.lock() = None;
+
+    if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = app.emit_to("screenshot", "screenshot:clear", ());
+        let _ = win.hide();
+    }
+
+    let gen = SCREENSHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+        if SCREENSHOT_IDLE_GEN.load(Ordering::SeqCst) == gen
+            && !SCREENSHOT_ACTIVE.load(Ordering::SeqCst)
+        {
+            if let Some(win) = app_clone.get_webview_window("screenshot") {
+                let _ = win.destroy();
+            }
+            trim_process_memory();
+        }
+    });
+}
+
 pub async fn trigger_screenshot_internal(app: AppHandle) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("screenshot") {
-        let _ = existing.show();
-        let _ = existing.set_focus();
+    if SCREENSHOT_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        if let Some(existing) = app.get_webview_window("screenshot") {
+            if existing.is_visible().unwrap_or(false) {
+                let _ = existing.set_focus();
+            }
+        }
         return Ok(());
     }
 
+    // Cancel any pending idle destroy
+    SCREENSHOT_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
     hide_toolbar_window(&app);
 
-    let captured = tokio::task::spawn_blocking(screenshot::capture_active_monitor)
-        .await
-        .map_err(|e| format!("Screenshot worker error: {e}"))??;
+    let capture_id = SCREENSHOT_CAPTURE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let captured = match tokio::task::spawn_blocking(move || {
+        screenshot::capture_active_monitor(capture_id)
+    })
+    .await
+    {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
+            SCREENSHOT_ACTIVE.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+        Err(e) => {
+            SCREENSHOT_ACTIVE.store(false, Ordering::SeqCst);
+            return Err(format!("Screenshot worker error: {e}"));
+        }
+    };
 
     let (mx, my, mw, mh) = (
         captured.monitor_x,
@@ -317,12 +368,34 @@ pub async fn trigger_screenshot_internal(app: AppHandle) -> Result<(), String> {
         captured.width,
         captured.height,
     );
+    let meta = ScreenshotPreviewPayload {
+        capture_id: captured.capture_id,
+        width: captured.width,
+        height: captured.height,
+        cursor_x: captured.cursor_x,
+        cursor_y: captured.cursor_y,
+        windows: captured.windows.clone(),
+    };
 
     if let Some(state) = app.try_state::<AppState>() {
         *state.pending_screenshot.lock() = Some(captured);
     }
 
-    open_screenshot_overlay(&app, mx, my, mw, mh)?;
+    let was_reused = match prepare_screenshot_overlay(&app, mx, my, mw, mh) {
+        Ok((_win, reused)) => reused,
+        Err(e) => {
+            if let Some(state) = app.try_state::<AppState>() {
+                *state.pending_screenshot.lock() = None;
+            }
+            SCREENSHOT_ACTIVE.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+
+    if was_reused {
+        let _ = app.emit_to("screenshot", "screenshot:ready", meta);
+    }
+
     Ok(())
 }
 
@@ -349,20 +422,48 @@ pub fn get_screenshot_shortcut_error(state: State<'_, AppState>) -> Option<Strin
 pub fn get_screenshot_preview(state: State<'_, AppState>) -> Option<ScreenshotPreviewPayload> {
     let guard = state.pending_screenshot.lock();
     guard.as_ref().map(|cap| ScreenshotPreviewPayload {
+        capture_id: cap.capture_id,
         width: cap.width,
         height: cap.height,
-        data_url: cap.preview_data_url.clone(),
+        cursor_x: cap.cursor_x,
+        cursor_y: cap.cursor_y,
         windows: cap.windows.clone(),
     })
 }
 
 #[tauri::command]
-pub async fn cancel_screenshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    *state.pending_screenshot.lock() = None;
-    if let Some(win) = app.get_webview_window("screenshot") {
-        let _ = win.destroy();
+pub fn get_screenshot_rgba(state: State<'_, AppState>) -> Result<tauri::ipc::Response, String> {
+    let guard = state.pending_screenshot.lock();
+    let cap = guard
+        .as_ref()
+        .ok_or_else(|| "No active screenshot buffer".to_string())?;
+    Ok(tauri::ipc::Response::new(cap.rgba.clone()))
+}
+
+#[tauri::command]
+pub async fn show_screenshot_overlay(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capture_id: u64,
+) -> Result<(), String> {
+    let bounds = {
+        let guard = state.pending_screenshot.lock();
+        match guard.as_ref() {
+            Some(cap) if cap.capture_id == capture_id => {
+                Some((cap.monitor_x, cap.monitor_y, cap.width, cap.height))
+            }
+            _ => None,
+        }
+    };
+    if let Some((mx, my, mw, mh)) = bounds {
+        reveal_screenshot_overlay(&app, mx, my, mw, mh)?;
     }
-    trim_process_memory();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_screenshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    hide_and_schedule_screenshot_cleanup(&app, &state);
     Ok(())
 }
 
@@ -394,11 +495,7 @@ pub async fn copy_screenshot_region(
     })
     .map_err(|e| format!("Clipboard image write error: {e}"))?;
 
-    *state.pending_screenshot.lock() = None;
-    if let Some(win) = app.get_webview_window("screenshot") {
-        let _ = win.destroy();
-    }
-    trim_process_memory();
+    hide_and_schedule_screenshot_cleanup(&app, &state);
     Ok(())
 }
 
@@ -425,12 +522,8 @@ pub async fn save_screenshot_file(
         crop_to_png_bytes(cap, x, y, width, height)?
     };
 
-    // Destroy overlay before opening the native Save As dialog so it won't block it
-    *state.pending_screenshot.lock() = None;
-    if let Some(win) = app.get_webview_window("screenshot") {
-        let _ = win.destroy();
-    }
-    trim_process_memory();
+    // Hide overlay before opening the native Save As dialog so it won't block it
+    hide_and_schedule_screenshot_cleanup(&app, &state);
 
     let default_dir = app
         .path()
@@ -508,11 +601,7 @@ pub async fn submit_screenshot_action(
         crop_to_png_base64(cap, request.x, request.y, request.width, request.height)?
     };
 
-    *state.pending_screenshot.lock() = None;
-    if let Some(win) = app.get_webview_window("screenshot") {
-        let _ = win.destroy();
-    }
-    trim_process_memory();
+    hide_and_schedule_screenshot_cleanup(&app, &state);
 
     let payload = ActionTriggerPayload {
         session_id: request.session_id,

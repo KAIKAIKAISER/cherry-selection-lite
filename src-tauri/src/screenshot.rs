@@ -15,21 +15,25 @@ pub struct WindowRect {
 }
 
 pub struct CapturedMonitor {
+    pub capture_id: u64,
     pub monitor_x: i32,
     pub monitor_y: i32,
     pub width: u32,
     pub height: u32,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
     pub rgba: Vec<u8>,
-    pub preview_data_url: String,
     pub windows: Vec<WindowRect>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenshotPreviewPayload {
+    pub capture_id: u64,
     pub width: u32,
     pub height: u32,
-    pub data_url: String,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
     pub windows: Vec<WindowRect>,
 }
 
@@ -234,15 +238,14 @@ fn collect_window_rects(cap_x: i32, cap_y: i32, cap_w: u32, cap_h: u32) -> Vec<W
 }
 
 #[cfg(windows)]
-pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
+pub fn capture_active_monitor(capture_id: u64) -> Result<CapturedMonitor, String> {
     use std::ffi::c_void;
     use std::mem::size_of;
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO,
-        BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HGDIOBJ, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST, ROP_CODE, SRCCOPY,
+        BITMAPINFOHEADER, DIB_RGB_COLORS, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -250,6 +253,9 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
     };
 
     unsafe {
+        let mut cursor = POINT { x: 0, y: 0 };
+        let _ = GetCursorPos(&mut cursor);
+
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
         let vcx = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -258,9 +264,6 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
         let (mon_x, mon_y, width_i32, height_i32) = if vcx > 0 && vcy > 0 {
             (vx, vy, vcx, vcy)
         } else {
-            let mut cursor = POINT { x: 0, y: 0 };
-            let _ = GetCursorPos(&mut cursor);
-
             let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
@@ -280,6 +283,8 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
 
         let width = width_i32 as u32;
         let height = height_i32 as u32;
+        let cursor_x = (cursor.x - mon_x).clamp(0, width_i32.saturating_sub(1));
+        let cursor_y = (cursor.y - mon_y).clamp(0, height_i32.saturating_sub(1));
 
         // Enumerate visible windows in Z-order before opening the overlay window
         let windows = collect_window_rects(mon_x, mon_y, width, height);
@@ -303,6 +308,7 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
         }
 
         let old_obj = SelectObject(hdc_mem, HGDIOBJ(hbm.0));
+        // Use plain SRCCOPY (no CAPTUREBLT) to avoid DWM cursor/screen blink during capture
         let blt_res = BitBlt(
             hdc_mem,
             0,
@@ -312,7 +318,7 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
             hdc_screen,
             mon_x,
             mon_y,
-            ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+            SRCCOPY,
         );
 
         let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
@@ -362,23 +368,23 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
             px[3] = 255;
         }
 
-        let png = encode_rgba_png(&rgba, width, height, true)?;
-        let preview_data_url = format!("data:image/png;base64,{}", BASE64.encode(&png));
-
+        // Skip full-screen PNG/base64 encoding; raw RGBA is transferred directly via Tauri binary Response
         Ok(CapturedMonitor {
+            capture_id,
             monitor_x: mon_x,
             monitor_y: mon_y,
             width,
             height,
+            cursor_x,
+            cursor_y,
             rgba,
-            preview_data_url,
             windows,
         })
     }
 }
 
 #[cfg(not(windows))]
-pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
+pub fn capture_active_monitor(_capture_id: u64) -> Result<CapturedMonitor, String> {
     Err("Screenshot capture is only supported on Windows".to_string())
 }
 

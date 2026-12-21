@@ -117,15 +117,59 @@ pub fn ensure_action_window(
     Ok(win)
 }
 
-pub fn open_screenshot_overlay(
+#[cfg(windows)]
+fn configure_screenshot_hwnd(win: &WebviewWindow, phys_x: i32, phys_y: i32, phys_w: u32, phys_h: u32, show: bool) {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+
+    if let Ok(raw) = win.hwnd() {
+        let hwnd = HWND((raw.0 as usize) as *mut c_void);
+        unsafe {
+            let disable_transitions: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disable_transitions as *const i32 as *const c_void,
+                size_of::<i32>() as u32,
+            );
+            let flags = if show {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_FRAMECHANGED | SWP_NOACTIVATE
+            };
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                phys_x,
+                phys_y,
+                phys_w as i32,
+                phys_h as i32,
+                flags,
+            );
+        }
+    }
+}
+
+/// Prepares (or reuses) the hidden screenshot overlay aligned to physical virtual-screen pixels.
+/// Returns `(window, was_reused)`. Never shows the window until frontend finishes painting the frame.
+pub fn prepare_screenshot_overlay(
     app: &AppHandle,
     phys_x: i32,
     phys_y: i32,
     phys_w: u32,
     phys_h: u32,
-) -> Result<WebviewWindow, String> {
+) -> Result<(WebviewWindow, bool), String> {
     if let Some(existing) = app.get_webview_window("screenshot") {
-        let _ = existing.destroy();
+        let _ = existing.set_position(PhysicalPosition::new(phys_x, phys_y));
+        let _ = existing.set_size(PhysicalSize::new(phys_w, phys_h));
+        #[cfg(windows)]
+        configure_screenshot_hwnd(&existing, phys_x, phys_y, phys_w, phys_h, false);
+        return Ok((existing, true));
     }
 
     let builder = WebviewWindowBuilder::new(
@@ -151,28 +195,24 @@ pub fn open_screenshot_overlay(
     let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
     let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
     #[cfg(windows)]
-    {
-        use std::ffi::c_void;
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
-        };
-        if let Ok(raw) = win.hwnd() {
-            let hwnd = HWND((raw.0 as usize) as *mut c_void);
-            unsafe {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    phys_x,
-                    phys_y,
-                    phys_w as i32,
-                    phys_h as i32,
-                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-                );
-            }
-        }
-    }
+    configure_screenshot_hwnd(&win, phys_x, phys_y, phys_w, phys_h, false);
+    Ok((win, false))
+}
+
+/// Reveals the already-painted screenshot overlay cleanly with DWM transitions disabled.
+pub fn reveal_screenshot_overlay(
+    app: &AppHandle,
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: u32,
+    phys_h: u32,
+) -> Result<(), String> {
+    let win = app
+        .get_webview_window("screenshot")
+        .ok_or_else(|| "Screenshot window not found".to_string())?;
+    #[cfg(windows)]
+    configure_screenshot_hwnd(&win, phys_x, phys_y, phys_w, phys_h, true);
     let _ = win.show();
     let _ = win.set_focus();
-    Ok(win)
+    Ok(())
 }

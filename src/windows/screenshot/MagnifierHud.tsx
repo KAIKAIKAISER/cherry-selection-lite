@@ -90,14 +90,14 @@ export const MagnifierHud: FC<MagnifierHudProps> = ({
     // Crosshair bands highlighting center row & column
     const centerColX = Math.floor(GRID_COLS / 2) * CELL_PX
     const centerRowY = Math.floor(GRID_ROWS / 2) * CELL_PX
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.16)'
+    ctx.fillStyle = 'rgba(22, 119, 255, 0.2)'
     ctx.fillRect(centerColX, 0, CELL_PX, centerRowY)
     ctx.fillRect(centerColX, centerRowY + CELL_PX, CELL_PX, CANVAS_H - (centerRowY + CELL_PX))
     ctx.fillRect(0, centerRowY, centerColX, CELL_PX)
     ctx.fillRect(centerColX + CELL_PX, centerRowY, CANVAS_W - (centerColX + CELL_PX), CELL_PX)
 
     // Crisp center pixel outline
-    ctx.strokeStyle = '#10b981'
+    ctx.strokeStyle = '#1677ff'
     ctx.lineWidth = 1.5
     ctx.strokeRect(centerColX + 0.75, centerRowY + 0.75, CELL_PX - 1.5, CELL_PX - 1.5)
   }, [sourceData, sourceWidth, sourceHeight, clampedX, clampedY])
@@ -120,14 +120,14 @@ export const MagnifierHud: FC<MagnifierHudProps> = ({
   return (
     <div
       style={{ left, top, width: hudW }}
-      className="pointer-events-none fixed z-40 overflow-hidden rounded-lg border border-white/20 bg-zinc-900/92 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md"
+      className="pointer-events-none fixed z-40 overflow-hidden rounded-[4px] border border-[#1677ff]/60 bg-zinc-900/92 shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md"
     >
       <div className="p-0.5">
         <canvas
           ref={canvasRef}
           width={CANVAS_W}
           height={CANVAS_H}
-          className="block rounded-[5px]"
+          className="block rounded-[2px]"
           style={{ imageRendering: 'pixelated' }}
         />
       </div>
@@ -138,7 +138,7 @@ export const MagnifierHud: FC<MagnifierHudProps> = ({
               ? `${Math.round(selectionPhys.width)} × ${Math.round(selectionPhys.height)}`
               : `(${clampedX}, ${clampedY})`}
           </span>
-          <span className="text-[9.5px] text-emerald-400">{hex}</span>
+          <span className="text-[9.5px] text-[#60a5fa]">{hex}</span>
         </div>
         <div className="flex items-center gap-1.5 text-zinc-300">
           <span

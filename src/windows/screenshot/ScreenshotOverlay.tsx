@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import type { FC, PointerEvent as ReactPointerEvent } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConfig } from '@/hooks/useConfig'
@@ -44,14 +45,14 @@ interface TextDraft {
 }
 
 const HANDLES: Array<{ id: ResizeHandle; cursor: string; posClass: string }> = [
-  { id: 'nw', cursor: 'nwse-resize', posClass: '-top-1 -left-1' },
-  { id: 'n', cursor: 'ns-resize', posClass: '-top-1 left-1/2 -translate-x-1/2' },
-  { id: 'ne', cursor: 'nesw-resize', posClass: '-top-1 -right-1' },
-  { id: 'e', cursor: 'ew-resize', posClass: 'top-1/2 -right-1 -translate-y-1/2' },
-  { id: 'se', cursor: 'nwse-resize', posClass: '-right-1 -bottom-1' },
-  { id: 's', cursor: 'ns-resize', posClass: '-bottom-1 left-1/2 -translate-x-1/2' },
-  { id: 'sw', cursor: 'nesw-resize', posClass: '-bottom-1 -left-1' },
-  { id: 'w', cursor: 'ew-resize', posClass: 'top-1/2 -left-1 -translate-y-1/2' },
+  { id: 'nw', cursor: 'nwse-resize', posClass: '-top-[3.5px] -left-[3.5px]' },
+  { id: 'n', cursor: 'ns-resize', posClass: '-top-[3.5px] left-1/2 -translate-x-1/2' },
+  { id: 'ne', cursor: 'nesw-resize', posClass: '-top-[3.5px] -right-[3.5px]' },
+  { id: 'e', cursor: 'ew-resize', posClass: 'top-1/2 -right-[3.5px] -translate-y-1/2' },
+  { id: 'se', cursor: 'nwse-resize', posClass: '-right-[3.5px] -bottom-[3.5px]' },
+  { id: 's', cursor: 'ns-resize', posClass: '-bottom-[3.5px] left-1/2 -translate-x-1/2' },
+  { id: 'sw', cursor: 'nesw-resize', posClass: '-bottom-[3.5px] -left-[3.5px]' },
+  { id: 'w', cursor: 'ew-resize', posClass: 'top-1/2 -left-[3.5px] -translate-y-1/2' },
 ]
 
 function normalizeRect(start: Point, end: Point): SelectionRect {
@@ -114,6 +115,15 @@ function toHex(v: number): string {
   return v.toString(16).padStart(2, '0').toUpperCase()
 }
 
+function hitTestWindows(windows: WindowRect[], physX: number, physY: number): WindowRect | null {
+  for (const wr of windows) {
+    if (physX >= wr.x && physX <= wr.x + wr.width && physY >= wr.y && physY <= wr.y + wr.height) {
+      return wr
+    }
+  }
+  return null
+}
+
 export const ScreenshotOverlay: FC = () => {
   const { config } = useConfig()
   const t = createTranslator(config?.general.language ?? 'zh-CN')
@@ -138,7 +148,8 @@ export const ScreenshotOverlay: FC = () => {
   const annotationsRef = useRef<Annotation[]>([])
   annotationsRef.current = annotations
   const redoStackRef = useRef<Annotation[]>([])
-  const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const activeCaptureIdRef = useRef<number>(0)
+  const bgCanvasRef = useRef<HTMLCanvasElement>(null)
   const sourceDataRef = useRef<Uint8ClampedArray | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null)
   const textAreaRef = useRef<HTMLTextAreaElement>(null)
@@ -156,6 +167,87 @@ export const ScreenshotOverlay: FC = () => {
     void invoke('cancel_screenshot')
   }, [])
 
+  const clearSessionState = useCallback((releaseCanvas: boolean) => {
+    setInteraction({ kind: 'idle' })
+    setRect(null)
+    setIsSelectionLocked(false)
+    setHoveredWindow(null)
+    setActiveTool(null)
+    setAnnotations([])
+    redoStackRef.current = []
+    setTextDraft(null)
+    setSubmitting(false)
+    setToastMsg(null)
+    committedTextOnSubmitRef.current = false
+    if (releaseCanvas) {
+      activeCaptureIdRef.current = 0
+      sourceDataRef.current = null
+      setSourceReady(false)
+      setPreview(null)
+      const bg = bgCanvasRef.current
+      if (bg) {
+        bg.width = 1
+        bg.height = 1
+      }
+    }
+  }, [])
+
+  // Paint raw RGBA frame straight onto visible <canvas>, then reveal after double rAF to eliminate flash
+  const loadCapture = useCallback(
+    async (meta: ScreenshotPreviewPayload) => {
+      if (meta.captureId === activeCaptureIdRef.current) return
+      activeCaptureIdRef.current = meta.captureId
+
+      try {
+        const buf = await invoke<ArrayBuffer>('get_screenshot_rgba')
+        if (activeCaptureIdRef.current !== meta.captureId) return
+
+        const expectedLen = meta.width * meta.height * 4
+        const rgba = new Uint8ClampedArray(buf)
+        if (rgba.byteLength !== expectedLen) {
+          void invoke('cancel_screenshot')
+          return
+        }
+
+        const canvas = bgCanvasRef.current
+        if (canvas) {
+          canvas.width = meta.width
+          canvas.height = meta.height
+          const ctx = canvas.getContext('2d')
+          if (ctx) {
+            ctx.putImageData(new ImageData(rgba, meta.width, meta.height), 0, 0)
+          }
+        }
+
+        sourceDataRef.current = rgba
+        clearSessionState(false)
+
+        const vw = window.innerWidth
+        const vh = window.innerHeight
+        const sx = vw > 0 ? meta.width / vw : 1
+        const sy = vh > 0 ? meta.height / vh : 1
+        setViewport({ width: vw, height: vh })
+        setCursorCss({ x: meta.cursorX / sx, y: meta.cursorY / sy })
+        setHoveredWindow(hitTestWindows(meta.windows, meta.cursorX, meta.cursorY))
+        setPreview(meta)
+        setSourceReady(true)
+
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (activeCaptureIdRef.current === meta.captureId) {
+              void invoke('show_screenshot_overlay', { captureId: meta.captureId })
+            }
+          })
+        })
+      } catch {
+        if (activeCaptureIdRef.current === meta.captureId) {
+          void invoke('cancel_screenshot')
+        }
+      }
+    },
+    [clearSessionState]
+  )
+
   // Track viewport size in case OS/Tauri updates window bounds after SetWindowPos
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
@@ -163,47 +255,35 @@ export const ScreenshotOverlay: FC = () => {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  // Fetch preview screenshot & decode into offscreen canvas + cached RGBA buffer
+  // Initial pull + warm-window reuse listeners
   useEffect(() => {
     let active = true
     void invoke<ScreenshotPreviewPayload | null>('get_screenshot_preview')
       .then((payload) => {
-        if (!active) return
-        if (!payload) {
-          void invoke('cancel_screenshot')
-          return
-        }
-        setPreview(payload)
-
-        const img = new Image()
-        img.onload = () => {
-          if (!active) return
-          const off = document.createElement('canvas')
-          off.width = payload.width
-          off.height = payload.height
-          const ctx = off.getContext('2d')
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, payload.width, payload.height)
-            sourceCanvasRef.current = off
-            try {
-              sourceDataRef.current = ctx.getImageData(0, 0, payload.width, payload.height).data
-            } catch {
-              sourceDataRef.current = null
-            }
-          }
-          setSourceReady(true)
-        }
-        img.src = payload.dataUrl
+        if (!active || !payload) return
+        void loadCapture(payload)
       })
       .catch(() => {
         if (active) void invoke('cancel_screenshot')
       })
 
+    const unlistenReady = listen<ScreenshotPreviewPayload>('screenshot:ready', (event) => {
+      if (!active) return
+      void loadCapture(event.payload)
+    })
+
+    const unlistenClear = listen('screenshot:clear', () => {
+      if (!active) return
+      clearSessionState(true)
+    })
+
     return () => {
       active = false
+      void unlistenReady.then((u) => u())
+      void unlistenClear.then((u) => u())
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
     }
-  }, [])
+  }, [loadCapture, clearSessionState])
 
   const scaleX = preview && viewport.width > 0 ? preview.width / viewport.width : window.devicePixelRatio || 1
   const scaleY = preview && viewport.height > 0 ? preview.height / viewport.height : window.devicePixelRatio || 1
@@ -236,8 +316,9 @@ export const ScreenshotOverlay: FC = () => {
     [scaleX, scaleY]
   )
 
+  // Include ALL enabled custom actions inline (no overflow dropdown)
   const customActions = useMemo(
-    () => (config?.selection.actionItems ?? []).filter((a) => !a.isBuiltIn && a.enabled).slice(0, 6),
+    () => (config?.selection.actionItems ?? []).filter((a) => !a.isBuiltIn && a.enabled),
     [config?.selection.actionItems]
   )
 
@@ -300,9 +381,9 @@ export const ScreenshotOverlay: FC = () => {
     (finalRect: SelectionRect, finalAnnotations: Annotation[]) => {
       const phys = toPhysicalRect(finalRect)
       let annotatedPngBase64: string | undefined
-      if (finalAnnotations.length > 0 && sourceCanvasRef.current) {
+      if (finalAnnotations.length > 0 && bgCanvasRef.current) {
         const b64 = exportAnnotatedPngBase64(
-          sourceCanvasRef.current,
+          bgCanvasRef.current,
           sourceDataRef.current,
           phys,
           finalAnnotations
@@ -547,14 +628,7 @@ export const ScreenshotOverlay: FC = () => {
   const findWindowAtCss = useCallback(
     (cssPt: Point): WindowRect | null => {
       if (!preview?.windows?.length) return null
-      const physX = cssPt.x * scaleX
-      const physY = cssPt.y * scaleY
-      for (const wr of preview.windows) {
-        if (physX >= wr.x && physX <= wr.x + wr.width && physY >= wr.y && physY <= wr.y + wr.height) {
-          return wr
-        }
-      }
-      return null
+      return hitTestWindows(preview.windows, cssPt.x * scaleX, cssPt.y * scaleY)
     },
     [preview, scaleX, scaleY]
   )
@@ -588,7 +662,6 @@ export const ScreenshotOverlay: FC = () => {
     const pt = clampToViewport(e.clientX, e.clientY, viewport.width, viewport.height)
     setCursorCss(pt)
 
-    // Before selection is locked: click/drag to select window or custom region
     if (!isSelectionLocked || !rect) {
       const hovered = findWindowAtCss(pt)
       setInteraction({ kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false })
@@ -596,7 +669,6 @@ export const ScreenshotOverlay: FC = () => {
       return
     }
 
-    // Selection is locked
     if (textDraft) {
       commitTextDraft()
       return
@@ -672,7 +744,6 @@ export const ScreenshotOverlay: FC = () => {
       setInteraction({ kind: 'drawing', tool: activeTool, draft })
       e.currentTarget.setPointerCapture(e.pointerId)
     } else if (!activeTool && annotations.length === 0) {
-      // Allow quick re-selection when clicking outside without annotations
       const hovered = findWindowAtCss(pt)
       setIsSelectionLocked(false)
       setRect(null)
@@ -731,9 +802,7 @@ export const ScreenshotOverlay: FC = () => {
       let nextDraft: Annotation = d
 
       if (d.type === 'rect' || d.type === 'ellipse') {
-        const startX = d.type === 'rect' ? d.x : d.x
-        const startY = d.type === 'rect' ? d.y : d.y
-        nextDraft = { ...d, width: physPt.x - startX, height: physPt.y - startY }
+        nextDraft = { ...d, width: physPt.x - d.x, height: physPt.y - d.y }
       } else if (d.type === 'arrow') {
         nextDraft = { ...d, x2: physPt.x, y2: physPt.y }
       } else if (d.type === 'brush' || d.type === 'mosaic') {
@@ -832,8 +901,14 @@ export const ScreenshotOverlay: FC = () => {
     return null
   }, [rect, isSelectionLocked, hoveredWindow, interaction.kind, toCssRect])
 
-  const showToolbar = isSelectionLocked && Boolean(rect && rect.width >= 12 && rect.height >= 12) && interaction.kind !== 'selecting' && interaction.kind !== 'resizing' && interaction.kind !== 'moving'
-  const showMagnifier = sourceReady && (!isSelectionLocked || interaction.kind === 'selecting' || interaction.kind === 'resizing')
+  const showToolbar =
+    isSelectionLocked &&
+    Boolean(rect && rect.width >= 12 && rect.height >= 12) &&
+    interaction.kind !== 'selecting' &&
+    interaction.kind !== 'resizing' &&
+    interaction.kind !== 'moving'
+  const showMagnifier =
+    sourceReady && (!isSelectionLocked || interaction.kind === 'selecting' || interaction.kind === 'resizing')
   const selectionPhys = activeDisplayRect ? toPhysicalRect(activeDisplayRect) : null
   const cursorPhys = { x: cursorCss.x * scaleX, y: cursorCss.y * scaleY }
   const isHoverPreview = !isSelectionLocked && interaction.kind === 'idle' && Boolean(hoveredWindow)
@@ -858,25 +933,19 @@ export const ScreenshotOverlay: FC = () => {
       onDoubleClick={handleDoubleClick}
       className={`fixed inset-0 h-screen w-screen overflow-hidden bg-black select-none ${rootCursor}`}
     >
-      {preview && (
-        <img
-          src={preview.dataUrl}
-          alt=""
-          draggable={false}
-          className="pointer-events-none h-full w-full object-fill select-none"
-        />
-      )}
+      {/* Direct raw RGBA background canvas — zero PNG encode/decode */}
+      <canvas ref={bgCanvasRef} className="pointer-events-none block h-full w-full select-none" />
 
-      {!activeDisplayRect && <div className="pointer-events-none fixed inset-0 bg-black/38" />}
+      {!activeDisplayRect && sourceReady && <div className="pointer-events-none fixed inset-0 bg-black/38" />}
 
       {/* Top Hint Pill */}
-      {!isSelectionLocked && interaction.kind === 'idle' && (
+      {sourceReady && !isSelectionLocked && interaction.kind === 'idle' && (
         <div className="pointer-events-none fixed top-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/68 px-4 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md">
           {t('screenshot.hint')}
         </div>
       )}
 
-      {/* Selection / Window Auto-Detect Cutout */}
+      {/* Selection / Window Auto-Detect Cutout (QQ blue #1677ff) */}
       {activeDisplayRect && selectionPhys && (
         <div
           style={{
@@ -888,10 +957,10 @@ export const ScreenshotOverlay: FC = () => {
           }}
           className={`fixed z-10 border-[1.5px] ${
             isHoverPreview
-              ? 'pointer-events-none border-primary/85'
+              ? 'pointer-events-none border-[#1677ff]/90'
               : activeTool
-                ? 'cursor-crosshair border-primary'
-                : 'cursor-move border-primary'
+                ? 'cursor-crosshair border-[#1677ff]'
+                : 'cursor-move border-[#1677ff]'
           }`}
         >
           {/* Clipped Live Annotation Canvas */}
@@ -904,21 +973,21 @@ export const ScreenshotOverlay: FC = () => {
 
           {/* Physical Dimension Badge */}
           <div
-            className={`pointer-events-none absolute left-0 rounded bg-black/78 px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-white shadow-sm backdrop-blur-xs ${
-              activeDisplayRect.y < 28 ? 'top-1.5 left-1.5' : '-top-6'
+            className={`pointer-events-none absolute left-0 rounded-[3px] bg-black/78 px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-white shadow-sm backdrop-blur-xs ${
+              activeDisplayRect.y < 26 ? 'top-1.5 left-1.5' : '-top-[22px]'
             }`}
           >
             {selectionPhys.width} × {selectionPhys.height}
           </div>
 
-          {/* 8 Interactive Resize Handles (when locked) */}
+          {/* 8 Interactive QQ-Style Solid Blue Resize Handles */}
           {isSelectionLocked &&
             HANDLES.map((h) => (
               <div
                 key={h.id}
                 onPointerDown={(e) => handleResizePointerDown(e, h.id)}
                 style={{ cursor: h.cursor }}
-                className={`absolute z-20 size-2.5 rounded-[2px] border border-white bg-primary shadow-xs ${h.posClass}`}
+                className={`absolute z-20 size-[7px] rounded-[1px] border border-white bg-[#1677ff] shadow-xs ${h.posClass}`}
               />
             ))}
         </div>
@@ -947,7 +1016,7 @@ export const ScreenshotOverlay: FC = () => {
             fontFamily: '"Noto Sans SC Variable", "Microsoft YaHei", sans-serif',
             textShadow: '0 1px 3px rgba(0,0,0,0.55)',
           }}
-          className="fixed z-35 min-w-[120px] max-w-[420px] resize rounded border border-primary/80 bg-black/25 px-1 py-0.5 font-semibold outline-none backdrop-blur-[1px]"
+          className="fixed z-35 min-w-[120px] max-w-[420px] resize rounded border border-[#1677ff]/80 bg-black/25 px-1 py-0.5 font-semibold outline-none backdrop-blur-[1px]"
         />
       )}
 
@@ -964,7 +1033,7 @@ export const ScreenshotOverlay: FC = () => {
         />
       )}
 
-      {/* QQ-Style Action & Annotation Toolbar */}
+      {/* Classic QQ Single-Row Icon-Only Toolbar */}
       {showToolbar && rect && (
         <ScreenshotToolbar
           rect={rect}
