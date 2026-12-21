@@ -154,7 +154,7 @@ export const LongshotWindow: FC = () => {
             : t('longshot.readyHint')
 
   const statusDotClass = isMaxHeight
-    ? 'bg-[#07c160]'
+    ? 'bg-emerald-600'
     : hasOverlapWarn
       ? 'bg-amber-500 animate-pulse'
       : isCapturing
@@ -162,8 +162,8 @@ export const LongshotWindow: FC = () => {
         : 'bg-zinc-400'
 
   const statusBarClass = hasOverlapWarn
-    ? 'border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-    : 'border-border/50 bg-background/65 text-muted-foreground'
+    ? 'border-amber-300 bg-amber-50 text-amber-900'
+    : 'border-zinc-200 bg-zinc-50 text-zinc-800'
 
   const primaryBtnLabel = isCapturing
     ? t('longshot.pause')
@@ -171,20 +171,23 @@ export const LongshotWindow: FC = () => {
       ? t('longshot.resume')
       : t('longshot.start')
 
+  const iconBtnClass =
+    'flex size-8 cursor-pointer items-center justify-center rounded-md border border-zinc-200 bg-white text-black transition-colors hover:border-zinc-400 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40'
+
   return (
     <div className="h-screen w-screen bg-transparent p-1 select-none">
-      <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-border/90 bg-popover text-popover-foreground shadow-[0_12px_36px_rgba(0,0,0,0.3)]">
-        {/* Draggable Header */}
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-zinc-300 bg-white text-black shadow-[0_14px_40px_rgba(0,0,0,0.32)]">
+        {/* Draggable White Header with Black Text */}
         <div
           onMouseDown={startDrag}
-          className="flex h-11 shrink-0 cursor-move items-center justify-between border-b border-border/70 bg-muted/75 px-3.5"
+          className="flex h-11 shrink-0 cursor-move items-center justify-between border-b border-zinc-200 bg-white px-4 text-black"
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+            <div className="flex items-center gap-2 text-sm font-semibold text-black">
               <span className={`size-2 shrink-0 rounded-full ${statusDotClass}`} />
               <span>{t('longshot.title')}</span>
               {progress && (
-                <span className="font-mono text-[10.5px] font-normal text-muted-foreground">
+                <span className="font-mono text-xs font-normal text-zinc-600">
                   {progress.width} × {progress.height} · {progress.frameCount} {t('longshot.frames')}
                 </span>
               )}
@@ -195,50 +198,50 @@ export const LongshotWindow: FC = () => {
             disabled={submitting}
             onClick={handleCancel}
             title={t('screenshot.cancel')}
-            className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+            className="flex size-7 cursor-pointer items-center justify-center rounded-md border border-zinc-200 bg-white text-black transition-colors hover:border-zinc-400 hover:bg-zinc-100"
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
 
         {/* Status Strip */}
-        <div className={`shrink-0 border-b px-3.5 py-1.5 text-[11.5px] transition-colors ${statusBarClass}`}>
+        <div className={`shrink-0 border-b px-4 py-1.5 text-xs font-medium ${statusBarClass}`}>
           {statusText}
         </div>
 
         {/* Enlarged Live Stitched Preview */}
-        <div ref={previewScrollRef} className="flex-1 overflow-y-auto bg-zinc-950/92 p-2.5">
+        <div ref={previewScrollRef} className="flex-1 overflow-y-auto bg-zinc-900 p-3">
           {progress?.previewDataUrl ? (
             <img
               src={progress.previewDataUrl}
               alt=""
               draggable={false}
-              className="mx-auto block w-full rounded border border-white/12 object-contain shadow-sm"
+              className="mx-auto block w-full rounded border border-white/15 object-contain shadow-sm"
             />
           ) : (
-            <div className="flex h-full items-center justify-center px-4 text-center text-xs text-zinc-400">
+            <div className="flex h-full items-center justify-center px-4 text-center text-xs text-zinc-300">
               {t('longshot.readyHint')}
             </div>
           )}
         </div>
 
-        {/* Control & Action Footer */}
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-muted/65 px-3">
+        {/* White Background & Black Icons Toolbar */}
+        <div className="flex h-13 shrink-0 items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3.5 text-black">
           <button
             type="button"
             disabled={submitting || !progress || isMaxHeight}
             onClick={handleToggleCapturing}
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-3.5 text-xs font-semibold whitespace-nowrap text-black transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
               isCapturing
-                ? 'border border-amber-500/40 bg-amber-500/15 text-amber-700 hover:bg-amber-500/22 dark:text-amber-300'
-                : 'bg-[#1677ff] text-white shadow-xs hover:bg-[#1677ff]/90'
+                ? 'border-zinc-500 bg-zinc-100 hover:bg-zinc-200'
+                : 'border-zinc-800 bg-white hover:bg-zinc-100'
             }`}
           >
-            {isCapturing ? <Pause size={14} /> : <Play size={14} />}
+            {isCapturing ? <Pause size={14} className="text-black" /> : <Play size={14} className="text-black" />}
             <span>{primaryBtnLabel}</span>
           </button>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1.5">
             {BUILTIN_VISION_ACTIONS.map((item) => {
               const label = t(item.labelKey)
               return (
@@ -248,23 +251,23 @@ export const LongshotWindow: FC = () => {
                   disabled={submitting || !progress}
                   title={label}
                   onClick={() => handleVisionAction(item.id, label, item.icon)}
-                  className="flex size-7 cursor-pointer items-center justify-center rounded-md text-[#10b981] transition-colors hover:bg-[#10b981]/14 disabled:opacity-45"
+                  className={iconBtnClass}
                 >
-                  <SelectionActionIcon name={item.icon} size={15} />
+                  <SelectionActionIcon name={item.icon} size={15} className="text-black" />
                 </button>
               )
             })}
 
-            <div className="mx-1 h-4 w-px bg-border" />
+            <div className="mx-0.5 h-5 w-px bg-zinc-200" />
 
             <button
               type="button"
               disabled={submitting || !progress}
               onClick={handleSave}
               title={t('screenshot.save')}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-foreground/85 transition-colors hover:bg-accent disabled:opacity-45"
+              className={iconBtnClass}
             >
-              <Download size={15} />
+              <Download size={15} className="text-black" />
             </button>
 
             <button
@@ -272,9 +275,9 @@ export const LongshotWindow: FC = () => {
               disabled={submitting}
               onClick={handleCancel}
               title={t('screenshot.cancel')}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-[#e5484d] transition-colors hover:bg-[#e5484d]/12 disabled:opacity-45"
+              className={iconBtnClass}
             >
-              <X size={16} strokeWidth={2.1} />
+              <X size={16} strokeWidth={2.1} className="text-black" />
             </button>
 
             <button
@@ -282,9 +285,9 @@ export const LongshotWindow: FC = () => {
               disabled={submitting || !progress}
               onClick={handleCopyDone}
               title={t('screenshot.done')}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-md text-[#07c160] transition-colors hover:bg-[#07c160]/14 disabled:opacity-45"
+              className={iconBtnClass}
             >
-              <Check size={17} strokeWidth={2.5} />
+              <Check size={17} strokeWidth={2.4} className="text-black" />
             </button>
           </div>
         </div>

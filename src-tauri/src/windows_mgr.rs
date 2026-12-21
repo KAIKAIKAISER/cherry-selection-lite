@@ -217,7 +217,7 @@ pub fn reveal_screenshot_overlay(
     Ok(())
 }
 
-/// Opens the floating live-preview Long Screenshot window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
+/// Opens the enlarged floating live-preview Long Screenshot window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
 pub fn open_longshot_window(
     app: &AppHandle,
     capture_abs_x: i32,
@@ -229,49 +229,8 @@ pub fn open_longshot_window(
         let _ = existing.destroy();
     }
 
-    let win_w = 420i32;
-    let mut win_h = 640i32;
-
-    let (pos_x, pos_y) = {
-        #[cfg(windows)]
-        unsafe {
-            use windows::Win32::Foundation::POINT;
-            use windows::Win32::UI::WindowsAndMessaging::{
-                GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-            };
-            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let vr = vx + GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let vb = vy + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            win_h = win_h.min((vb - vy - 40).max(420));
-            let mut cursor = POINT { x: 0, y: 0 };
-            if GetCursorPos(&mut cursor).is_ok() {
-                // Anchor right next to the user's current cursor so it never needs hunting
-                let right_x = cursor.x + 16;
-                let px = if right_x + win_w <= vr - 8 {
-                    right_x
-                } else {
-                    (cursor.x - win_w - 16).max(vx + 8)
-                };
-                let py = (cursor.y - 24).clamp(vy + 8, (vb - win_h - 8).max(vy + 8));
-                (px, py)
-            } else {
-                let right_x = capture_abs_x + capture_w as i32 + 12;
-                let px = if right_x + win_w <= vr - 8 {
-                    right_x
-                } else {
-                    (capture_abs_x - win_w - 12).max(vx + 8)
-                };
-                let py = capture_abs_y.clamp(vy + 8, (vb - win_h - 8).max(vy + 8));
-                (px, py)
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            (capture_abs_x + capture_w as i32 + 12, capture_abs_y)
-        }
-    };
+    let logical_w = 640.0f64;
+    let logical_h = 960.0f64;
 
     let builder = WebviewWindowBuilder::new(
         app,
@@ -279,8 +238,8 @@ pub fn open_longshot_window(
         WebviewUrl::App("index.html?window=longshot".into()),
     )
     .title("Long Screenshot")
-    .inner_size(win_w as f64, win_h as f64)
-    .min_inner_size(320.0, 400.0)
+    .inner_size(logical_w, logical_h)
+    .min_inner_size(460.0, 520.0)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
@@ -299,23 +258,72 @@ pub fn open_longshot_window(
     #[cfg(windows)]
     {
         use std::ffi::c_void;
-        use windows::Win32::Foundation::HWND;
+        use std::mem::size_of;
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
         use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowDisplayAffinity, SetWindowPos, HWND_TOPMOST, SWP_NOSIZE, SWP_SHOWWINDOW,
+            GetCursorPos, SetWindowDisplayAffinity, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW,
             WINDOW_DISPLAY_AFFINITY,
         };
+        let scale = win.scale_factor().unwrap_or(1.0);
         if let Ok(raw) = win.hwnd() {
             let hwnd = HWND((raw.0 as usize) as *mut c_void);
             unsafe {
-                // WDA_EXCLUDEFROMCAPTURE (0x11): never captured by BitBlt during auto/manual scroll
+                let mut cursor = POINT { x: 0, y: 0 };
+                let got_cursor = GetCursorPos(&mut cursor).is_ok();
+                let anchor_pt = if got_cursor {
+                    cursor
+                } else {
+                    POINT {
+                        x: capture_abs_x + capture_w as i32,
+                        y: capture_abs_y,
+                    }
+                };
+
+                let hmon = MonitorFromPoint(anchor_pt, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let (work_l, work_t, work_r, work_b) = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    (
+                        mi.rcWork.left,
+                        mi.rcWork.top,
+                        mi.rcWork.right,
+                        mi.rcWork.bottom,
+                    )
+                } else {
+                    (0, 0, 1920, 1040)
+                };
+
+                let mon_w = (work_r - work_l).max(400);
+                let mon_h = (work_b - work_t).max(400);
+                let phys_w = ((logical_w * scale).round() as i32)
+                    .min(mon_w - 40)
+                    .max(460);
+                let phys_h = ((logical_h * scale).round() as i32)
+                    .min(mon_h - 40)
+                    .max(480);
+
+                let right_x = anchor_pt.x + 16;
+                let pos_x = if right_x + phys_w <= work_r - 8 {
+                    right_x
+                } else {
+                    (anchor_pt.x - phys_w - 16).max(work_l + 8)
+                };
+                let pos_y = (anchor_pt.y - 24).clamp(work_t + 8, (work_b - phys_h - 8).max(work_t + 8));
+
+                // WDA_EXCLUDEFROMCAPTURE (0x11): never captured by BitBlt during scroll stitching
                 let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, pos_x, pos_y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, pos_x, pos_y, phys_w, phys_h, SWP_SHOWWINDOW);
             }
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = win.set_position(PhysicalPosition::new(pos_x, pos_y));
+        let _ = win.set_position(PhysicalPosition::new(capture_abs_x + capture_w as i32 + 12, capture_abs_y));
         let _ = win.show();
     }
 

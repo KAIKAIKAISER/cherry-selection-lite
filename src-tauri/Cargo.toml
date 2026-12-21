@@ -1,6 +1,6 @@
 [package]
 name = "cherry-selection-lite"
-version = "0.7.3"
+version = "0.7.4"
 description = "Lightweight Cherry Studio Selection Assistant with multi-provider API support"
 authors = ["KAIKAIKAISER"]
 edition = "2021"
