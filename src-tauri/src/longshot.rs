@@ -24,6 +24,8 @@ pub struct LongshotSession {
     pub auto_scrolling: bool,
     pub reached_bottom: bool,
     pub unchanged_streak: u32,
+    pub active_probe_idx: usize,
+    pub probe_failures: u32,
     pub active: bool,
 }
 
@@ -41,6 +43,7 @@ pub struct LongshotProgressEvent {
 pub enum StitchOutcome {
     Stitched,
     Unchanged,
+    InnerScrollBlocked,
     NoOverlap,
     MaxHeightReached,
 }
@@ -58,6 +61,8 @@ impl LongshotSession {
             auto_scrolling: true,
             reached_bottom: false,
             unchanged_streak: 0,
+            active_probe_idx: 0,
+            probe_failures: 0,
             active: true,
         }
     }
@@ -198,90 +203,64 @@ fn strip_mae(
     sum / (rows as f32)
 }
 
-pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> StitchOutcome {
-    let w = session.region.width as usize;
-    let h = session.region.height as usize;
-    let stride = w * 4;
-    if curr_frame.len() != h * stride || session.prev_frame.len() != h * stride || h < 32 || w < 16 {
-        return StitchOutcome::Unchanged;
-    }
+/// Generates 7 well-distributed probe points inside the capture region so auto-scroll
+/// escapes nested scrollable containers (code blocks, tables, cards, iframes) while
+/// staying safely inside right-side OS scrollbars.
+pub fn scroll_probe_points(region: &LongshotRegion) -> [(i32, i32); 7] {
+    let w = region.width as i32;
+    let h = region.height as i32;
+    let min_x = region.abs_x + 2;
+    let max_x = (region.abs_x + w - 2).max(min_x);
+    let min_y = region.abs_y + 2;
+    let max_y = (region.abs_y + h - 2).max(min_y);
 
-    let cols = sampled_columns(w);
+    let clamp_pt = |x: i32, y: i32| (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
 
-    // Quick full-frame check
-    let mut changed_rows = 0usize;
-    for y in (0..h).step_by((h / 24).max(1)) {
-        if row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols) >= 2.0 {
-            changed_rows += 1;
-        }
-    }
-    if changed_rows == 0 {
-        return StitchOutcome::Unchanged;
-    }
+    let cx = region.abs_x + w / 2;
+    let cy = region.abs_y + h / 2;
+    let left_m = region.abs_x + (w as f32 * 0.08).clamp(12.0, 48.0) as i32;
+    let right_m = region.abs_x + w - (w as f32 * 0.08).clamp(26.0, 56.0) as i32;
+    let top_m = region.abs_y + (h as f32 * 0.14).clamp(16.0, 80.0) as i32;
+    let bot_m = region.abs_y + h - (h as f32 * 0.14).clamp(16.0, 80.0) as i32;
+    let tl_x = region.abs_x + (w as f32 * 0.10).clamp(12.0, 56.0) as i32;
+    let tl_y = region.abs_y + (h as f32 * 0.16).clamp(16.0, 80.0) as i32;
+    let br_x = region.abs_x + w - (w as f32 * 0.10).clamp(26.0, 64.0) as i32;
+    let br_y = region.abs_y + h - (h as f32 * 0.16).clamp(16.0, 80.0) as i32;
 
-    // Detect sticky header
-    let max_sticky_top = h / 3;
-    let mut sticky_top = 0usize;
-    for y in 0..max_sticky_top {
-        if row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols) < 2.5 {
-            sticky_top += 1;
-        } else {
-            break;
-        }
-    }
+    [
+        clamp_pt(cx, cy),
+        clamp_pt(left_m, cy),
+        clamp_pt(right_m, cy),
+        clamp_pt(cx, top_m),
+        clamp_pt(cx, bot_m),
+        clamp_pt(tl_x, tl_y),
+        clamp_pt(br_x, br_y),
+    ]
+}
 
-    // Detect sticky footer
-    let min_sticky_bottom_y = (h * 2) / 3;
-    let mut sticky_bottom = 0usize;
-    for y in (min_sticky_bottom_y..h).rev() {
-        if row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols) < 2.5 {
-            sticky_bottom += 1;
-        } else {
-            break;
-        }
+fn find_best_dy(
+    prev: &[u8],
+    curr: &[u8],
+    stride: usize,
+    scroll_top: usize,
+    ref_end: usize,
+    strip_h: usize,
+    cols: &[usize],
+) -> Option<(usize, f32)> {
+    if ref_end < scroll_top + strip_h + 4 {
+        return None;
     }
-
-    if sticky_top + sticky_bottom >= h.saturating_sub(24) {
-        return StitchOutcome::Unchanged;
-    }
-
-    let scroll_top = (sticky_top + if sticky_top > 0 { 2 } else { 0 }).min(h / 3);
-    let scroll_bottom = h
-        .saturating_sub(sticky_bottom + if sticky_bottom > 0 { 2 } else { 0 })
-        .max(scroll_top + 24);
-    let avail = scroll_bottom - scroll_top;
-    let strip_h = (avail / 4).clamp(24, 72).min(avail.saturating_sub(6));
-    if strip_h < 12 {
-        return StitchOutcome::Unchanged;
-    }
-
-    // Choose a high-texture reference strip near the bottom of the scrollable region
-    let mut ref_end = scroll_bottom;
-    let min_ref_end = scroll_top + strip_h + 12;
-    while ref_end > min_ref_end
-        && strip_variance(&session.prev_frame, stride, ref_end - strip_h, ref_end, &cols) < 4.0
-    {
-        ref_end = ref_end.saturating_sub(strip_h / 2);
-    }
-    let ref_start = ref_end.saturating_sub(strip_h);
+    let ref_start = ref_end - strip_h;
     let max_dy = ref_start.saturating_sub(scroll_top);
     if max_dy < 4 {
-        return StitchOutcome::Unchanged;
+        return None;
     }
 
     // Coarse search (step 2)
-    let mut best_dy = 0usize;
+    let mut best_dy = 4usize;
     let mut best_mae = f32::MAX;
     for dy in (4..=max_dy).step_by(2) {
-        let mae = strip_mae(
-            &session.prev_frame,
-            &curr_frame,
-            stride,
-            ref_start,
-            ref_start - dy,
-            strip_h,
-            &cols,
-        );
+        let mae = strip_mae(prev, curr, stride, ref_start, ref_start - dy, strip_h, cols);
         if mae < best_mae {
             best_mae = mae;
             best_dy = dy;
@@ -292,22 +271,150 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
     let f_start = best_dy.saturating_sub(2).max(4);
     let f_end = (best_dy + 2).min(max_dy);
     for dy in f_start..=f_end {
-        let mae = strip_mae(
-            &session.prev_frame,
-            &curr_frame,
-            stride,
-            ref_start,
-            ref_start - dy,
-            strip_h,
-            &cols,
-        );
+        let mae = strip_mae(prev, curr, stride, ref_start, ref_start - dy, strip_h, cols);
         if mae < best_mae {
             best_mae = mae;
             best_dy = dy;
         }
     }
 
-    if best_mae > 15.0 || best_dy < 4 {
+    Some((best_dy, best_mae))
+}
+
+pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> StitchOutcome {
+    let w = session.region.width as usize;
+    let h = session.region.height as usize;
+    let stride = w * 4;
+    if curr_frame.len() != h * stride || session.prev_frame.len() != h * stride || h < 32 || w < 16 {
+        return StitchOutcome::Unchanged;
+    }
+
+    let cols = sampled_columns(w);
+
+    // Scan full vertical span to detect unchanged frames AND isolated inner-box scrolls
+    let mut changed_rows = 0usize;
+    let mut first_changed_y: Option<usize> = None;
+    let mut last_changed_y = 0usize;
+    for y in (0..h).step_by(2) {
+        if row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols) >= 2.0 {
+            changed_rows += 1;
+            if first_changed_y.is_none() {
+                first_changed_y = Some(y);
+            }
+            last_changed_y = y;
+        }
+    }
+    if changed_rows == 0 {
+        return StitchOutcome::Unchanged;
+    }
+
+    // If changes are strictly confined to a small band sandwiched between static top & bottom
+    // outer page regions, an inner scrollable element (e.g. code block/card/table) likely ate the wheel.
+    if let Some(fy) = first_changed_y {
+        if fy > h / 10
+            && last_changed_y < h.saturating_sub(h / 10)
+            && (last_changed_y - fy) < (h * 35) / 100
+        {
+            return StitchOutcome::InnerScrollBlocked;
+        }
+    }
+
+    // Detect sticky header (widened to handle taller web navbars)
+    let max_sticky_top = (h * 2) / 5;
+    let mut sticky_top = 0usize;
+    for y in 0..max_sticky_top {
+        if row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols) < 2.5 {
+            sticky_top += 1;
+        } else {
+            break;
+        }
+    }
+
+    // Detect sticky footer
+    let min_sticky_bottom_y = (h * 3) / 5;
+    let mut sticky_bottom = 0usize;
+    for y in (min_sticky_bottom_y..h).rev() {
+        if row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols) < 2.5 {
+            sticky_bottom += 1;
+        } else {
+            break;
+        }
+    }
+
+    if sticky_top + sticky_bottom >= h.saturating_sub(32) {
+        return StitchOutcome::Unchanged;
+    }
+
+    let scroll_top = (sticky_top + if sticky_top > 0 { 2 } else { 0 }).min(max_sticky_top);
+    let scroll_bottom = h
+        .saturating_sub(sticky_bottom + if sticky_bottom > 0 { 2 } else { 0 })
+        .max(scroll_top + 24);
+    let avail = scroll_bottom - scroll_top;
+    let strip_h = (avail / 4).clamp(24, 72).min(avail.saturating_sub(6));
+    if strip_h < 12 {
+        return StitchOutcome::Unchanged;
+    }
+
+    // Candidate 1: high-texture strip near the bottom of the scrollable region
+    let mut ref_end_1 = scroll_bottom;
+    let min_ref_end = scroll_top + strip_h + 12;
+    while ref_end_1 > min_ref_end
+        && strip_variance(&session.prev_frame, stride, ref_end_1 - strip_h, ref_end_1, &cols) < 4.0
+    {
+        ref_end_1 = ref_end_1.saturating_sub(strip_h / 2);
+    }
+
+    let mut best = find_best_dy(
+        &session.prev_frame,
+        &curr_frame,
+        stride,
+        scroll_top,
+        ref_end_1,
+        strip_h,
+        &cols,
+    );
+
+    // Candidate 2: lower-middle strip fallback (escapes nested boxes overlapping bottom edge)
+    if best.map(|(_, m)| m > 12.0).unwrap_or(true) {
+        let ref_end_2 = (scroll_top + (avail * 2) / 3).min(scroll_bottom);
+        if let Some(cand) = find_best_dy(
+            &session.prev_frame,
+            &curr_frame,
+            stride,
+            scroll_top,
+            ref_end_2,
+            strip_h,
+            &cols,
+        ) {
+            if best.map(|(_, m)| cand.1 < m).unwrap_or(true) {
+                best = Some(cand);
+            }
+        }
+    }
+
+    // Candidate 3: center strip fallback
+    if best.map(|(_, m)| m > 12.0).unwrap_or(true) {
+        let ref_end_3 = (scroll_top + avail / 2).min(scroll_bottom);
+        if let Some(cand) = find_best_dy(
+            &session.prev_frame,
+            &curr_frame,
+            stride,
+            scroll_top,
+            ref_end_3,
+            strip_h,
+            &cols,
+        ) {
+            if best.map(|(_, m)| cand.1 < m).unwrap_or(true) {
+                best = Some(cand);
+            }
+        }
+    }
+
+    let Some((best_dy, best_mae)) = best else {
+        return StitchOutcome::NoOverlap;
+    };
+
+    if best_mae > 18.0 || best_dy < 4 {
         return StitchOutcome::NoOverlap;
     }
 

@@ -661,6 +661,7 @@ pub async fn start_long_screenshot(
         width: cw,
         height: ch,
     };
+    let probes = longshot::scroll_probe_points(&region);
     let session = LongshotSession::new(region, initial_frame);
     let initial_event = session.build_progress_event();
     *state.longshot.lock() = Some(session);
@@ -670,18 +671,16 @@ pub async fn start_long_screenshot(
 
     let longshot_arc = state.longshot.clone();
     let app_clone = app.clone();
-    let center_x = abs_x + (cw as i32) / 2;
-    let center_y = abs_y + (ch as i32) / 2;
 
     tauri::async_runtime::spawn(async move {
         let mut last_cursor: Option<(i32, i32)> = longshot::get_cursor_pos();
 
         loop {
-            let (is_active, is_auto) = {
+            let (is_active, is_auto, probe_idx, probe_failures) = {
                 let guard = longshot_arc.lock();
                 match guard.as_ref() {
-                    Some(s) if s.active => (true, s.auto_scrolling),
-                    _ => (false, false),
+                    Some(s) if s.active => (true, s.auto_scrolling, s.active_probe_idx, s.probe_failures),
+                    _ => (false, false, 0, 0),
                 }
             };
             if !is_active {
@@ -715,8 +714,12 @@ pub async fn start_long_screenshot(
                         }
                         None => false,
                     };
+                    let (target_x, target_y) = probes[probe_idx % probes.len()];
+                    // Only scroll in-place under cursor on the primary healthy probe; when rotating
+                    // fallback probes to escape nested scrollbars, always target the probe point directly.
+                    let use_cursor_in_place = in_capture && probe_idx == 0 && probe_failures == 0;
                     let _ = tokio::task::spawn_blocking(move || {
-                        longshot::send_scroll_down_at(center_x, center_y, cur, in_capture);
+                        longshot::send_scroll_down_at(target_x, target_y, cur, use_cursor_in_place);
                     })
                     .await;
                     did_auto_scroll = true;
@@ -756,12 +759,16 @@ pub async fn start_long_screenshot(
                 match stitch_frame(sess, curr_frame) {
                     StitchOutcome::Stitched => {
                         sess.unchanged_streak = 0;
+                        sess.probe_failures = 0;
                         Some(sess.build_progress_event())
                     }
-                    StitchOutcome::Unchanged => {
+                    StitchOutcome::Unchanged
+                    | StitchOutcome::InnerScrollBlocked
+                    | StitchOutcome::NoOverlap => {
                         if sess.auto_scrolling && did_auto_scroll {
-                            sess.unchanged_streak += 1;
-                            if sess.unchanged_streak >= 3 {
+                            sess.active_probe_idx = (sess.active_probe_idx + 1) % probes.len();
+                            sess.probe_failures += 1;
+                            if sess.probe_failures >= (probes.len() as u32) + 2 {
                                 sess.auto_scrolling = false;
                                 sess.reached_bottom = true;
                                 Some(sess.build_progress_event())
@@ -777,7 +784,6 @@ pub async fn start_long_screenshot(
                         sess.reached_bottom = true;
                         Some(sess.build_progress_event())
                     }
-                    StitchOutcome::NoOverlap => None,
                 }
             };
 
@@ -811,6 +817,8 @@ pub fn toggle_longshot_auto_scroll(
         if enabled {
             sess.reached_bottom = false;
             sess.unchanged_streak = 0;
+            sess.active_probe_idx = 0;
+            sess.probe_failures = 0;
         }
         sess.build_progress_event()
     };
