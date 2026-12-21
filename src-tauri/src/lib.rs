@@ -9,11 +9,12 @@ mod windows_mgr;
 use commands::{
     cancel_screenshot, close_action_window, copy_screenshot_region, copy_to_clipboard,
     fetch_provider_models, get_config, get_detected_system_proxy, get_pending_action,
-    get_pending_toolbar, get_screenshot_preview, hide_toolbar, minimize_action_window,
-    open_action_window, open_test_toolbar, pin_action_window, resize_toolbar,
-    save_action_window_size, save_config, show_settings_window, start_llm_stream,
-    start_screenshot_capture, stop_llm_stream, submit_screenshot_action, test_provider_connection,
-    trigger_screenshot_internal, trigger_selection_capture, AppState,
+    get_pending_toolbar, get_screenshot_preview, get_screenshot_shortcut_error, hide_toolbar,
+    minimize_action_window, open_action_window, open_test_toolbar, pin_action_window,
+    resize_toolbar, save_action_window_size, save_config, save_screenshot_file,
+    show_settings_window, start_llm_stream, start_screenshot_capture, stop_llm_stream,
+    submit_screenshot_action, test_provider_connection, trigger_screenshot_internal,
+    trigger_selection_capture, AppState,
 };
 use config::load_config;
 use llm::LlmManager;
@@ -84,6 +85,7 @@ pub fn run() {
                 pending_toolbar: Mutex::new(None),
                 pending_action: Mutex::new(None),
                 pending_screenshot: Mutex::new(None),
+                screenshot_shortcut_error: Mutex::new(None),
             });
 
             tray::setup_tray(&handle, config_arc.clone())?;
@@ -122,8 +124,10 @@ pub fn run() {
             show_settings_window,
             start_screenshot_capture,
             get_screenshot_preview,
+            get_screenshot_shortcut_error,
             cancel_screenshot,
             copy_screenshot_region,
+            save_screenshot_file,
             submit_screenshot_action,
             start_llm_stream,
             stop_llm_stream,

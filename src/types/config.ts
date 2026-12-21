@@ -97,10 +97,18 @@ export interface ActionTriggerPayload {
   imageMime?: string
 }
 
+export interface WindowRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface ScreenshotPreviewPayload {
   width: number
   height: number
   dataUrl: string
+  windows: WindowRect[]
 }
 
 export interface LlmChunkEvent {

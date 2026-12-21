@@ -35,7 +35,7 @@ fn default_true() -> bool {
 }
 
 fn default_screenshot_shortcut() -> String {
-    "Alt+Shift+S".to_string()
+    "Ctrl+Alt+A".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,7 +130,7 @@ impl Default for AppConfig {
                 shortcut: "Alt+S".to_string(),
                 ctrl_long_press_ms: 600,
                 screenshot_enabled: true,
-                screenshot_shortcut: "Alt+Shift+S".to_string(),
+                screenshot_shortcut: "Ctrl+Alt+A".to_string(),
                 compact: false,
                 auto_close: false,
                 auto_pin: false,

@@ -1,8 +1,18 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder, RgbaImage};
+use image::{ExtendedColorType, ImageEncoder, ImageFormat, RgbaImage};
 use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
 
 pub struct CapturedMonitor {
     pub monitor_x: i32,
@@ -11,6 +21,7 @@ pub struct CapturedMonitor {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub preview_data_url: String,
+    pub windows: Vec<WindowRect>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +30,7 @@ pub struct ScreenshotPreviewPayload {
     pub width: u32,
     pub height: u32,
     pub data_url: String,
+    pub windows: Vec<WindowRect>,
 }
 
 fn encode_rgba_png(rgba: &[u8], width: u32, height: u32, fast: bool) -> Result<Vec<u8>, String> {
@@ -41,6 +53,187 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32, fast: bool) -> Result<V
 }
 
 #[cfg(windows)]
+fn intersect_to_capture_rect(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: u32,
+    cap_h: u32,
+) -> Option<WindowRect> {
+    let cap_right = cap_x + cap_w as i32;
+    let cap_bottom = cap_y + cap_h as i32;
+    let il = left.max(cap_x);
+    let it = top.max(cap_y);
+    let ir = right.min(cap_right);
+    let ib = bottom.min(cap_bottom);
+    if ir <= il || ib <= it {
+        return None;
+    }
+    let w = (ir - il) as u32;
+    let h = (ib - it) as u32;
+    if w < 24 || h < 24 {
+        return None;
+    }
+    Some(WindowRect {
+        x: (il - cap_x) as u32,
+        y: (it - cap_y) as u32,
+        width: w,
+        height: h,
+    })
+}
+
+#[cfg(windows)]
+struct EnumCtx {
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: u32,
+    cap_h: u32,
+    own_pid: u32,
+    rects: Vec<WindowRect>,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_windows_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Foundation::{BOOL, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    };
+
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let ctx = &mut *(lparam.0 as *mut EnumCtx);
+
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == ctx.own_pid {
+        return BOOL(1);
+    }
+
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+        return BOOL(1);
+    }
+
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked != 0
+    {
+        return BOOL(1);
+    }
+
+    let mut class_buf = [0u16; 128];
+    let len = GetClassNameW(hwnd, &mut class_buf);
+    if len > 0 {
+        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        if class_name == "Progman" || class_name == "WorkerW" {
+            return BOOL(1);
+        }
+    }
+
+    let mut rect = RECT::default();
+    let got_rect = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut rect as *mut RECT as *mut c_void,
+        size_of::<RECT>() as u32,
+    )
+    .is_ok()
+        || GetWindowRect(hwnd, &mut rect).is_ok();
+
+    if !got_rect {
+        return BOOL(1);
+    }
+
+    if let Some(wr) = intersect_to_capture_rect(
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        ctx.cap_x,
+        ctx.cap_y,
+        ctx.cap_w,
+        ctx.cap_h,
+    ) {
+        ctx.rects.push(wr);
+    }
+
+    BOOL(1)
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_monitors_proc(
+    _hmon: windows::Win32::Graphics::Gdi::HMONITOR,
+    _hdc: windows::Win32::Graphics::Gdi::HDC,
+    lprect: *mut windows::Win32::Foundation::RECT,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    use windows::Win32::Foundation::BOOL;
+
+    if !lprect.is_null() {
+        let ctx = &mut *(lparam.0 as *mut EnumCtx);
+        let r = *lprect;
+        if let Some(wr) = intersect_to_capture_rect(
+            r.left,
+            r.top,
+            r.right,
+            r.bottom,
+            ctx.cap_x,
+            ctx.cap_y,
+            ctx.cap_w,
+            ctx.cap_h,
+        ) {
+            ctx.rects.push(wr);
+        }
+    }
+
+    BOOL(1)
+}
+
+#[cfg(windows)]
+fn collect_window_rects(cap_x: i32, cap_y: i32, cap_w: u32, cap_h: u32) -> Vec<WindowRect> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::Graphics::Gdi::EnumDisplayMonitors;
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+    let mut ctx = EnumCtx {
+        cap_x,
+        cap_y,
+        cap_w,
+        cap_h,
+        own_pid: std::process::id(),
+        rects: Vec::new(),
+    };
+
+    unsafe {
+        let ptr = &mut ctx as *mut EnumCtx as isize;
+        let _ = EnumWindows(Some(enum_windows_proc), LPARAM(ptr));
+        let _ = EnumDisplayMonitors(None, None, Some(enum_monitors_proc), LPARAM(ptr));
+    }
+
+    ctx.rects
+}
+
+#[cfg(windows)]
 pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
     use std::ffi::c_void;
     use std::mem::size_of;
@@ -51,27 +244,45 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
         BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HGDIOBJ, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, ROP_CODE, SRCCOPY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
 
     unsafe {
-        let mut cursor = POINT { x: 0, y: 0 };
-        let _ = GetCursorPos(&mut cursor);
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vcx = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vcy = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
-        let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
+        let (mon_x, mon_y, width_i32, height_i32) = if vcx > 0 && vcy > 0 {
+            (vx, vy, vcx, vcy)
+        } else {
+            let mut cursor = POINT { x: 0, y: 0 };
+            let _ = GetCursorPos(&mut cursor);
+
+            let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return Err("Failed to query active monitor info".to_string());
+            }
+
+            (
+                mi.rcMonitor.left,
+                mi.rcMonitor.top,
+                (mi.rcMonitor.right - mi.rcMonitor.left).max(1),
+                (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1),
+            )
         };
-        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            return Err("Failed to query active monitor info".to_string());
-        }
 
-        let mon_x = mi.rcMonitor.left;
-        let mon_y = mi.rcMonitor.top;
-        let width_i32 = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
-        let height_i32 = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1);
         let width = width_i32 as u32;
         let height = height_i32 as u32;
+
+        // Enumerate visible windows in Z-order before opening the overlay window
+        let windows = collect_window_rects(mon_x, mon_y, width, height);
 
         let hdc_screen = GetDC(None);
         if hdc_screen.is_invalid() {
@@ -161,6 +372,7 @@ pub fn capture_active_monitor() -> Result<CapturedMonitor, String> {
             height,
             rgba,
             preview_data_url,
+            windows,
         })
     }
 }
@@ -200,6 +412,17 @@ pub fn crop_rgba_region(
     Ok((out, cw, ch))
 }
 
+pub fn crop_to_png_bytes(
+    captured: &CapturedMonitor,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>, String> {
+    let (rgba, cw, ch) = crop_rgba_region(captured, x, y, w, h)?;
+    encode_rgba_png(&rgba, cw, ch, false)
+}
+
 pub fn crop_to_png_base64(
     captured: &CapturedMonitor,
     x: u32,
@@ -211,7 +434,6 @@ pub fn crop_to_png_base64(
     let img = RgbaImage::from_raw(cw, ch, rgba)
         .ok_or_else(|| "Failed to build cropped image buffer".to_string())?;
 
-    // Downscale huge screenshots (>2048px) to save bandwidth & vision tokens while keeping text crisp
     let max_dim = 2048u32;
     let final_img = if cw > max_dim || ch > max_dim {
         let scale = (max_dim as f64) / (cw.max(ch) as f64);
@@ -229,4 +451,50 @@ pub fn crop_to_png_base64(
         false,
     )?;
     Ok(BASE64.encode(&png))
+}
+
+pub fn decode_png_base64_to_rgba(b64: &str) -> Result<(Vec<u8>, u32, u32), String> {
+    let raw = BASE64
+        .decode(b64.trim())
+        .map_err(|e| format!("Invalid annotated PNG base64: {e}"))?;
+    let dyn_img = image::load_from_memory_with_format(&raw, ImageFormat::Png)
+        .map_err(|e| format!("Invalid annotated PNG image: {e}"))?;
+    let rgba_img = dyn_img.to_rgba8();
+    let (w, h) = rgba_img.dimensions();
+    Ok((rgba_img.into_raw(), w, h))
+}
+
+pub fn normalize_png_base64_for_vision(b64: &str) -> Result<String, String> {
+    let trimmed = b64.trim();
+    let raw = BASE64
+        .decode(trimmed)
+        .map_err(|e| format!("Invalid annotated PNG base64: {e}"))?;
+    let dyn_img = image::load_from_memory_with_format(&raw, ImageFormat::Png)
+        .map_err(|e| format!("Invalid annotated PNG image: {e}"))?;
+    let rgba_img = dyn_img.to_rgba8();
+    let (cw, ch) = rgba_img.dimensions();
+    let max_dim = 2048u32;
+    if cw > max_dim || ch > max_dim {
+        let scale = (max_dim as f64) / (cw.max(ch) as f64);
+        let nw = ((cw as f64 * scale).round() as u32).max(1);
+        let nh = ((ch as f64 * scale).round() as u32).max(1);
+        let resized =
+            image::imageops::resize(&rgba_img, nw, nh, image::imageops::FilterType::Triangle);
+        let png = encode_rgba_png(resized.as_raw(), resized.width(), resized.height(), false)?;
+        Ok(BASE64.encode(&png))
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+pub fn png_bytes_to_jpeg(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let dyn_img = image::load_from_memory_with_format(png_bytes, ImageFormat::Png)
+        .map_err(|e| format!("Failed to decode PNG for JPEG export: {e}"))?;
+    let rgb = dyn_img.to_rgb8();
+    let mut out = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut out, 92);
+    encoder
+        .write_image(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    Ok(out)
 }

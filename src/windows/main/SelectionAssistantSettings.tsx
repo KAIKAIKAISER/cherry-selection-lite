@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Camera,
@@ -27,7 +28,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { FC } from 'react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { SELECTABLE_ACTION_ICONS, SelectionActionIcon } from '@/components/SelectionActionIcon'
 import { SelectionToolbarView } from '@/components/SelectionToolbarView'
 import { Switch } from '@/components/Switch'
@@ -55,6 +56,23 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
 
   const [editingAction, setEditingAction] = useState<SelectionActionItem | null>(null)
   const [isNewAction, setIsNewAction] = useState(false)
+  const [shortcutError, setShortcutError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const query = () => {
+      void invoke<string | null>('get_screenshot_shortcut_error')
+        .then((err) => {
+          if (active) setShortcutError(err)
+        })
+        .catch(() => {})
+    }
+    const timer = window.setTimeout(query, 450)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [selection.screenshotShortcut, selection.screenshotEnabled])
 
   const patchSelection = (patch: Partial<AppConfig['selection']>) => {
     onUpdate((prev) => ({
@@ -400,18 +418,29 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
           </div>
 
           {(selection.screenshotEnabled ?? true) && (
-            <div className="flex h-[48px] items-center justify-between gap-4 px-4">
-              <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
-                <Command size={16} strokeWidth={1.75} className="text-muted-foreground" />
-                <span>{t('selection.screenshotShortcut')}</span>
-              </span>
-              <input
-                type="text"
-                value={selection.screenshotShortcut ?? 'Alt+Shift+S'}
-                onChange={(e) => patchSelection({ screenshotShortcut: e.target.value })}
-                placeholder="Alt+Shift+S"
-                className="h-[34px] w-44 rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
-              />
+            <div className="px-4 py-2.5">
+              <div className="flex h-[34px] items-center justify-between gap-4">
+                <span className="flex items-center gap-2.5 text-sm font-medium text-foreground">
+                  <Command size={16} strokeWidth={1.75} className="text-muted-foreground" />
+                  <span>{t('selection.screenshotShortcut')}</span>
+                </span>
+                <input
+                  type="text"
+                  value={selection.screenshotShortcut ?? 'Ctrl+Alt+A'}
+                  onChange={(e) => patchSelection({ screenshotShortcut: e.target.value })}
+                  placeholder="Ctrl+Alt+A"
+                  className="h-[34px] w-44 rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                />
+              </div>
+              {shortcutError && (
+                <div className="mt-2.5 flex items-start gap-2 rounded-[8px] border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                  <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 shrink-0" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div>{t('selection.screenshotShortcutConflict')}</div>
+                    <div className="font-mono text-[11px] opacity-80 break-all">{shortcutError}</div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

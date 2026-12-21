@@ -150,6 +150,28 @@ pub fn open_screenshot_overlay(
         .map_err(|e| format!("Failed to create screenshot overlay: {e}"))?;
     let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
     let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_SHOWWINDOW,
+        };
+        if let Ok(raw) = win.hwnd() {
+            let hwnd = HWND((raw.0 as usize) as *mut c_void);
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    phys_x,
+                    phys_y,
+                    phys_w as i32,
+                    phys_h as i32,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
     let _ = win.show();
     let _ = win.set_focus();
     Ok(win)

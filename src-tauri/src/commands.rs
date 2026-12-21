@@ -1,7 +1,8 @@
 use crate::config::{save_config_to_disk, AppConfig, ModelConfig, ProviderConfig};
 use crate::llm::{self, ChatMessage, LlmManager};
 use crate::screenshot::{
-    self, crop_rgba_region, crop_to_png_base64, CapturedMonitor, ScreenshotPreviewPayload,
+    self, crop_rgba_region, crop_to_png_base64, crop_to_png_bytes, decode_png_base64_to_rgba,
+    normalize_png_base64_for_vision, png_bytes_to_jpeg, CapturedMonitor, ScreenshotPreviewPayload,
 };
 use crate::selection::{
     clamp_action_position, hide_toolbar_window, show_toolbar_with_payload,
@@ -12,6 +13,8 @@ use crate::windows_mgr::{
     ensure_action_window, open_or_focus_main_window, open_screenshot_overlay, trim_process_memory,
 };
 use arboard::{Clipboard, ImageData};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -26,11 +29,16 @@ pub struct AppState {
     pub pending_toolbar: Mutex<Option<ToolbarShowPayload>>,
     pub pending_action: Mutex<Option<ActionTriggerPayload>>,
     pub pending_screenshot: Mutex<Option<CapturedMonitor>>,
+    pub screenshot_shortcut_error: Mutex<Option<String>>,
 }
 
 pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
+
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.screenshot_shortcut_error.lock() = None;
+    }
 
     let mut sel_sc: Option<Shortcut> = None;
     if config.selection.enabled && config.selection.trigger_mode == "shortcut" {
@@ -41,9 +49,23 @@ pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
     }
 
     if config.selection.screenshot_enabled {
-        if let Ok(sc) = config.selection.screenshot_shortcut.trim().parse::<Shortcut>() {
-            if sel_sc.map(|s| s != sc).unwrap_or(true) {
-                let _ = gs.register(sc);
+        let raw = config.selection.screenshot_shortcut.trim();
+        match raw.parse::<Shortcut>() {
+            Ok(sc) => {
+                if sel_sc.map(|s| s != sc).unwrap_or(true) {
+                    if let Err(err) = gs.register(sc) {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            *state.screenshot_shortcut_error.lock() =
+                                Some(format!("Failed to register '{}': {}", raw, err));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    *state.screenshot_shortcut_error.lock() =
+                        Some(format!("Invalid shortcut '{}': {}", raw, err));
+                }
             }
         }
     }
@@ -319,12 +341,18 @@ pub async fn start_screenshot_capture(
 }
 
 #[tauri::command]
+pub fn get_screenshot_shortcut_error(state: State<'_, AppState>) -> Option<String> {
+    state.screenshot_shortcut_error.lock().clone()
+}
+
+#[tauri::command]
 pub fn get_screenshot_preview(state: State<'_, AppState>) -> Option<ScreenshotPreviewPayload> {
     let guard = state.pending_screenshot.lock();
     guard.as_ref().map(|cap| ScreenshotPreviewPayload {
         width: cap.width,
         height: cap.height,
         data_url: cap.preview_data_url.clone(),
+        windows: cap.windows.clone(),
     })
 }
 
@@ -346,8 +374,11 @@ pub async fn copy_screenshot_region(
     y: u32,
     width: u32,
     height: u32,
+    annotated_png_base64: Option<String>,
 ) -> Result<(), String> {
-    let (rgba, cw, ch) = {
+    let (rgba, cw, ch) = if let Some(b64) = annotated_png_base64.filter(|s| !s.trim().is_empty()) {
+        decode_png_base64_to_rgba(&b64)?
+    } else {
         let guard = state.pending_screenshot.lock();
         let cap = guard
             .as_ref()
@@ -371,6 +402,77 @@ pub async fn copy_screenshot_region(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn save_screenshot_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    suggested_name: String,
+    annotated_png_base64: Option<String>,
+) -> Result<Option<String>, String> {
+    let png_bytes = if let Some(b64) = annotated_png_base64.filter(|s| !s.trim().is_empty()) {
+        BASE64
+            .decode(b64.trim())
+            .map_err(|e| format!("Invalid annotated PNG base64: {e}"))?
+    } else {
+        let guard = state.pending_screenshot.lock();
+        let cap = guard
+            .as_ref()
+            .ok_or_else(|| "No active screenshot buffer".to_string())?;
+        crop_to_png_bytes(cap, x, y, width, height)?
+    };
+
+    // Destroy overlay before opening the native Save As dialog so it won't block it
+    *state.pending_screenshot.lock() = None;
+    if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+
+    let default_dir = app
+        .path()
+        .picture_dir()
+        .ok()
+        .or_else(|| app.path().desktop_dir().ok());
+
+    let chosen = tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_file_name(&suggested_name)
+            .add_filter("PNG Image", &["png"])
+            .add_filter("JPEG Image", &["jpg", "jpeg"]);
+        if let Some(dir) = default_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.save_file()
+    })
+    .await
+    .map_err(|e| format!("Save dialog worker error: {e}"))?;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let bytes_to_write = if ext == "jpg" || ext == "jpeg" {
+        png_bytes_to_jpeg(&png_bytes)?
+    } else {
+        png_bytes
+    };
+
+    std::fs::write(&path, &bytes_to_write)
+        .map_err(|e| format!("Failed to save screenshot file: {e}"))?;
+
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenshotActionRequest {
@@ -386,6 +488,7 @@ pub struct ScreenshotActionRequest {
     pub prompt: Option<String>,
     pub model_provider_id: Option<String>,
     pub model_id: Option<String>,
+    pub annotated_png_base64: Option<String>,
 }
 
 #[tauri::command]
@@ -394,7 +497,10 @@ pub async fn submit_screenshot_action(
     state: State<'_, AppState>,
     request: ScreenshotActionRequest,
 ) -> Result<(), String> {
-    let b64 = {
+    let b64 = if let Some(annotated) = request.annotated_png_base64.filter(|s| !s.trim().is_empty())
+    {
+        normalize_png_base64_for_vision(&annotated)?
+    } else {
         let guard = state.pending_screenshot.lock();
         let cap = guard
             .as_ref()
