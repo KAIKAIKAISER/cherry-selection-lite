@@ -15,6 +15,9 @@ const ActionWindow = lazy(() =>
 const ScreenshotOverlay = lazy(() =>
   import('@/windows/screenshot/ScreenshotOverlay').then((m) => ({ default: m.ScreenshotOverlay }))
 )
+const LongshotWindow = lazy(() =>
+  import('@/windows/longshot/LongshotWindow').then((m) => ({ default: m.LongshotWindow }))
+)
 
 const params = new URLSearchParams(window.location.search)
 const windowKind = params.get('window') || 'main'
@@ -27,6 +30,8 @@ function renderApp() {
       return <ActionWindow />
     case 'screenshot':
       return <ScreenshotOverlay />
+    case 'longshot':
+      return <LongshotWindow />
     default:
       return <SettingsApp />
   }

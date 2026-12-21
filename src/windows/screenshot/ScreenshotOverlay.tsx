@@ -6,7 +6,7 @@ import { useConfig } from '@/hooks/useConfig'
 import { createTranslator } from '@/i18n'
 import type { ScreenshotPreviewPayload, WindowRect } from '@/types/config'
 import { drawAnnotation, exportAnnotatedPngBase64 } from './canvasRenderer'
-import { MagnifierHud } from './MagnifierHud'
+import { MagnifierHud, type MagnifierHudHandle } from './MagnifierHud'
 import { ScreenshotToolbar } from './ScreenshotToolbar'
 import type {
   Annotation,
@@ -124,6 +124,19 @@ function hitTestWindows(windows: WindowRect[], physX: number, physY: number): Wi
   return null
 }
 
+function setBox(el: HTMLDivElement | null, left: number, top: number, width: number, height: number) {
+  if (!el) return
+  if (width <= 0 || height <= 0) {
+    el.style.display = 'none'
+    return
+  }
+  el.style.display = 'block'
+  el.style.left = `${left}px`
+  el.style.top = `${top}px`
+  el.style.width = `${width}px`
+  el.style.height = `${height}px`
+}
+
 export const ScreenshotOverlay: FC = () => {
   const { config } = useConfig()
   const t = createTranslator(config?.general.language ?? 'zh-CN')
@@ -134,9 +147,7 @@ export const ScreenshotOverlay: FC = () => {
 
   const [rect, setRect] = useState<SelectionRect | null>(null)
   const [isSelectionLocked, setIsSelectionLocked] = useState(false)
-  const [hoveredWindow, setHoveredWindow] = useState<WindowRect | null>(null)
-  const [cursorCss, setCursorCss] = useState<Point>({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-  const [interaction, setInteraction] = useState<InteractionMode>({ kind: 'idle' })
+  const [isInteracting, setIsInteracting] = useState(false)
 
   const [activeTool, setActiveTool] = useState<DrawTool | null>(null)
   const [toolStyle, setToolStyle] = useState<ToolStyle>({ color: QQ_PALETTE[0], size: 'md' })
@@ -145,17 +156,161 @@ export const ScreenshotOverlay: FC = () => {
   const [submitting, setSubmitting] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
+  // Hot-path refs (zero React re-renders during drag/move/resize/hover)
+  const previewRef = useRef<ScreenshotPreviewPayload | null>(null)
+  previewRef.current = preview
+  const viewportRef = useRef(viewport)
+  viewportRef.current = viewport
+  const rectRef = useRef<SelectionRect | null>(null)
+  const lockedRef = useRef(false)
+  lockedRef.current = isSelectionLocked
+  const hoveredWinRef = useRef<WindowRect | null>(null)
+  const cursorCssRef = useRef<Point>({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
+  const interactionRef = useRef<InteractionMode>({ kind: 'idle' })
   const annotationsRef = useRef<Annotation[]>([])
   annotationsRef.current = annotations
   const redoStackRef = useRef<Annotation[]>([])
   const activeCaptureIdRef = useRef<number>(0)
+  const committedTextOnSubmitRef = useRef(false)
+  const rafIdRef = useRef<number | null>(null)
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+
+  // Direct DOM refs
+  const rootRef = useRef<HTMLDivElement>(null)
   const bgCanvasRef = useRef<HTMLCanvasElement>(null)
   const sourceDataRef = useRef<Uint8ClampedArray | null>(null)
+  const scrimFullRef = useRef<HTMLDivElement>(null)
+  const scrimTopRef = useRef<HTMLDivElement>(null)
+  const scrimBottomRef = useRef<HTMLDivElement>(null)
+  const scrimLeftRef = useRef<HTMLDivElement>(null)
+  const scrimRightRef = useRef<HTMLDivElement>(null)
+  const cutoutRef = useRef<HTMLDivElement>(null)
+  const dimBadgeRef = useRef<HTMLDivElement>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null)
+  const magnifierRef = useRef<MagnifierHudHandle>(null)
   const textAreaRef = useRef<HTMLTextAreaElement>(null)
-  const toastTimerRef = useRef<number | null>(null)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const committedTextOnSubmitRef = useRef(false)
+
+  const getScales = useCallback(() => {
+    const p = previewRef.current
+    const v = viewportRef.current
+    const sx = p && v.width > 0 ? p.width / v.width : window.devicePixelRatio || 1
+    const sy = p && v.height > 0 ? p.height / v.height : window.devicePixelRatio || 1
+    return { sx, sy }
+  }, [])
+
+  const toPhysicalPoint = useCallback(
+    (p: Point): Point => {
+      const { sx, sy } = getScales()
+      return { x: p.x * sx, y: p.y * sy }
+    },
+    [getScales]
+  )
+
+  const toPhysicalRect = useCallback(
+    (r: SelectionRect): SelectionRect => {
+      const { sx, sy } = getScales()
+      const p = previewRef.current
+      const v = viewportRef.current
+      const maxW = p?.width ?? Math.round(v.width * sx)
+      const maxH = p?.height ?? Math.round(v.height * sy)
+      const x = Math.max(0, Math.min(maxW - 1, Math.round(r.x * sx)))
+      const y = Math.max(0, Math.min(maxH - 1, Math.round(r.y * sy)))
+      const width = Math.max(1, Math.min(maxW - x, Math.round(r.width * sx)))
+      const height = Math.max(1, Math.min(maxH - y, Math.round(r.height * sy)))
+      return { x, y, width, height }
+    },
+    [getScales]
+  )
+
+  const toCssRect = useCallback(
+    (wr: WindowRect): SelectionRect => {
+      const { sx, sy } = getScales()
+      return { x: wr.x / sx, y: wr.y / sy, width: wr.width / sx, height: wr.height / sy }
+    },
+    [getScales]
+  )
+
+  // Paint 4-scrim dark mask + cutout frame + dimension pill straight to DOM (no box-shadow, no React re-render)
+  const paintSelectionChrome = useCallback(
+    (displayRect: SelectionRect | null) => {
+      const v = viewportRef.current
+      const fullEl = scrimFullRef.current
+      const cutout = cutoutRef.current
+      const badge = dimBadgeRef.current
+
+      if (!displayRect || displayRect.width < 2 || displayRect.height < 2) {
+        if (fullEl) fullEl.style.display = 'block'
+        setBox(scrimTopRef.current, 0, 0, 0, 0)
+        setBox(scrimBottomRef.current, 0, 0, 0, 0)
+        setBox(scrimLeftRef.current, 0, 0, 0, 0)
+        setBox(scrimRightRef.current, 0, 0, 0, 0)
+        if (cutout) cutout.style.display = 'none'
+        return
+      }
+
+      if (fullEl) fullEl.style.display = 'none'
+      const x = Math.max(0, Math.round(displayRect.x))
+      const y = Math.max(0, Math.round(displayRect.y))
+      const right = Math.min(v.width, Math.round(displayRect.x + displayRect.width))
+      const bottom = Math.min(v.height, Math.round(displayRect.y + displayRect.height))
+      const w = Math.max(0, right - x)
+      const h = Math.max(0, bottom - y)
+
+      setBox(scrimTopRef.current, 0, 0, v.width, y)
+      setBox(scrimBottomRef.current, 0, bottom, v.width, v.height - bottom)
+      setBox(scrimLeftRef.current, 0, y, x, h)
+      setBox(scrimRightRef.current, right, y, v.width - right, h)
+
+      if (cutout) {
+        cutout.style.display = 'block'
+        cutout.style.left = `${x}px`
+        cutout.style.top = `${y}px`
+        cutout.style.width = `${w}px`
+        cutout.style.height = `${h}px`
+      }
+
+      if (badge) {
+        const phys = toPhysicalRect({ x, y, width: w, height: h })
+        badge.textContent = `${phys.width} × ${phys.height}`
+        if (y < 26) {
+          badge.style.top = '6px'
+          badge.style.left = '6px'
+        } else {
+          badge.style.top = '-22px'
+          badge.style.left = '0px'
+        }
+      }
+    },
+    [toPhysicalRect]
+  )
+
+  // Paint annotations onto clipped selection canvas
+  const redrawAnnotations = useCallback(
+    (activeRect: SelectionRect | null, anns: Annotation[], draft: Annotation | null) => {
+      const canvas = overlayCanvasRef.current
+      const p = previewRef.current
+      if (!canvas || !activeRect || !p) return
+      const physCrop = toPhysicalRect(activeRect)
+      const targetW = Math.max(1, Math.round(physCrop.width))
+      const targetH = Math.max(1, Math.round(physCrop.height))
+      if (canvas.width !== targetW) canvas.width = targetW
+      if (canvas.height !== targetH) canvas.height = targetH
+
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.clearRect(0, 0, targetW, targetH)
+
+      const srcData = sourceDataRef.current
+      for (const ann of anns) {
+        drawAnnotation(ctx, ann, srcData, p.width, p.height, -physCrop.x, -physCrop.y)
+      }
+      if (draft) {
+        drawAnnotation(ctx, draft, srcData, p.width, p.height, -physCrop.x, -physCrop.y)
+      }
+    },
+    [toPhysicalRect]
+  )
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg)
@@ -167,32 +322,46 @@ export const ScreenshotOverlay: FC = () => {
     void invoke('cancel_screenshot')
   }, [])
 
-  const clearSessionState = useCallback((releaseCanvas: boolean) => {
-    setInteraction({ kind: 'idle' })
-    setRect(null)
-    setIsSelectionLocked(false)
-    setHoveredWindow(null)
-    setActiveTool(null)
-    setAnnotations([])
-    redoStackRef.current = []
-    setTextDraft(null)
-    setSubmitting(false)
-    setToastMsg(null)
-    committedTextOnSubmitRef.current = false
-    if (releaseCanvas) {
-      activeCaptureIdRef.current = 0
-      sourceDataRef.current = null
-      setSourceReady(false)
-      setPreview(null)
-      const bg = bgCanvasRef.current
-      if (bg) {
-        bg.width = 1
-        bg.height = 1
+  const clearSessionState = useCallback(
+    (releaseCanvas: boolean) => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current)
+        rafIdRef.current = null
       }
-    }
-  }, [])
+      pendingMoveRef.current = null
+      interactionRef.current = { kind: 'idle' }
+      rectRef.current = null
+      hoveredWinRef.current = null
+      redoStackRef.current = []
+      committedTextOnSubmitRef.current = false
 
-  // Paint raw RGBA frame straight onto visible <canvas>, then reveal after double rAF to eliminate flash
+      setIsInteracting(false)
+      setRect(null)
+      setIsSelectionLocked(false)
+      setActiveTool(null)
+      setAnnotations([])
+      setTextDraft(null)
+      setSubmitting(false)
+      setToastMsg(null)
+      paintSelectionChrome(null)
+
+      if (releaseCanvas) {
+        activeCaptureIdRef.current = 0
+        sourceDataRef.current = null
+        previewRef.current = null
+        setSourceReady(false)
+        setPreview(null)
+        const bg = bgCanvasRef.current
+        if (bg) {
+          bg.width = 1
+          bg.height = 1
+        }
+      }
+    },
+    [paintSelectionChrome]
+  )
+
+  // Paint raw RGBA frame directly to visible <canvas>, then reveal after double rAF
   const loadCapture = useCallback(
     async (meta: ScreenshotPreviewPayload) => {
       if (meta.captureId === activeCaptureIdRef.current) return
@@ -226,13 +395,24 @@ export const ScreenshotOverlay: FC = () => {
         const vh = window.innerHeight
         const sx = vw > 0 ? meta.width / vw : 1
         const sy = vh > 0 ? meta.height / vh : 1
+        viewportRef.current = { width: vw, height: vh }
+        previewRef.current = meta
+        cursorCssRef.current = { x: meta.cursorX / sx, y: meta.cursorY / sy }
+        const initHover = hitTestWindows(meta.windows, meta.cursorX, meta.cursorY)
+        hoveredWinRef.current = initHover
+
         setViewport({ width: vw, height: vh })
-        setCursorCss({ x: meta.cursorX / sx, y: meta.cursorY / sy })
-        setHoveredWindow(hitTestWindows(meta.windows, meta.cursorX, meta.cursorY))
         setPreview(meta)
         setSourceReady(true)
 
         requestAnimationFrame(() => {
+          paintSelectionChrome(initHover ? toCssRect(initHover) : null)
+          magnifierRef.current?.setVisible(true)
+          magnifierRef.current?.update(
+            cursorCssRef.current,
+            { x: meta.cursorX, y: meta.cursorY },
+            initHover
+          )
           requestAnimationFrame(() => {
             if (activeCaptureIdRef.current === meta.captureId) {
               void invoke('show_screenshot_overlay', { captureId: meta.captureId })
@@ -245,17 +425,20 @@ export const ScreenshotOverlay: FC = () => {
         }
       }
     },
-    [clearSessionState]
+    [clearSessionState, paintSelectionChrome, toCssRect]
   )
 
-  // Track viewport size in case OS/Tauri updates window bounds after SetWindowPos
   useEffect(() => {
-    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
+    const onResize = () => {
+      const next = { width: window.innerWidth, height: window.innerHeight }
+      viewportRef.current = next
+      setViewport(next)
+      paintSelectionChrome(rectRef.current)
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [])
+  }, [paintSelectionChrome])
 
-  // Initial pull + warm-window reuse listeners
   useEffect(() => {
     let active = true
     void invoke<ScreenshotPreviewPayload | null>('get_screenshot_preview')
@@ -279,86 +462,42 @@ export const ScreenshotOverlay: FC = () => {
 
     return () => {
       active = false
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current)
       void unlistenReady.then((u) => u())
       void unlistenClear.then((u) => u())
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
     }
   }, [loadCapture, clearSessionState])
 
-  const scaleX = preview && viewport.width > 0 ? preview.width / viewport.width : window.devicePixelRatio || 1
-  const scaleY = preview && viewport.height > 0 ? preview.height / viewport.height : window.devicePixelRatio || 1
+  // Sync selection chrome & annotations whenever React state updates
+  useEffect(() => {
+    if (!sourceReady) return
+    if (isSelectionLocked && rect) {
+      paintSelectionChrome(rect)
+      redrawAnnotations(rect, annotations, null)
+    } else if (!isSelectionLocked) {
+      paintSelectionChrome(hoveredWinRef.current ? toCssRect(hoveredWinRef.current) : null)
+    }
+  }, [sourceReady, isSelectionLocked, rect, annotations, paintSelectionChrome, redrawAnnotations, toCssRect])
 
-  const toPhysicalPoint = useCallback(
-    (p: Point): Point => ({ x: p.x * scaleX, y: p.y * scaleY }),
-    [scaleX, scaleY]
-  )
-
-  const toPhysicalRect = useCallback(
-    (r: SelectionRect): SelectionRect => {
-      const maxW = preview?.width ?? Math.round(viewport.width * scaleX)
-      const maxH = preview?.height ?? Math.round(viewport.height * scaleY)
-      const x = Math.max(0, Math.min(maxW - 1, Math.round(r.x * scaleX)))
-      const y = Math.max(0, Math.min(maxH - 1, Math.round(r.y * scaleY)))
-      const width = Math.max(1, Math.min(maxW - x, Math.round(r.width * scaleX)))
-      const height = Math.max(1, Math.min(maxH - y, Math.round(r.height * scaleY)))
-      return { x, y, width, height }
-    },
-    [preview, viewport.width, viewport.height, scaleX, scaleY]
-  )
-
-  const toCssRect = useCallback(
-    (wr: WindowRect): SelectionRect => ({
-      x: wr.x / scaleX,
-      y: wr.y / scaleY,
-      width: wr.width / scaleX,
-      height: wr.height / scaleY,
-    }),
-    [scaleX, scaleY]
-  )
-
-  // Include ALL enabled custom actions inline (no overflow dropdown)
-  const customActions = useMemo(
-    () => (config?.selection.actionItems ?? []).filter((a) => !a.isBuiltIn && a.enabled),
-    [config?.selection.actionItems]
-  )
-
-  // Focus inline textarea when created
   useEffect(() => {
     if (textDraft && textAreaRef.current) {
       textAreaRef.current.focus()
     }
   }, [textDraft?.id])
 
-  // Render annotations onto live overlay canvas clipped to selection
-  useEffect(() => {
-    const canvas = overlayCanvasRef.current
-    if (!canvas || !rect || !preview) return
-    const physCrop = toPhysicalRect(rect)
-    const targetW = Math.max(1, Math.round(physCrop.width))
-    const targetH = Math.max(1, Math.round(physCrop.height))
-    if (canvas.width !== targetW) canvas.width = targetW
-    if (canvas.height !== targetH) canvas.height = targetH
-
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.clearRect(0, 0, targetW, targetH)
-
-    const srcData = sourceDataRef.current
-    for (const ann of annotations) {
-      drawAnnotation(ctx, ann, srcData, preview.width, preview.height, -physCrop.x, -physCrop.y)
-    }
-    if (interaction.kind === 'drawing') {
-      drawAnnotation(ctx, interaction.draft, srcData, preview.width, preview.height, -physCrop.x, -physCrop.y)
-    }
-  }, [annotations, interaction, rect, preview, sourceReady, toPhysicalRect])
+  const customActions = useMemo(
+    () => (config?.selection.actionItems ?? []).filter((a) => !a.isBuiltIn && a.enabled),
+    [config?.selection.actionItems]
+  )
 
   const commitTextDraft = useCallback(
     (draftOverride?: TextDraft | null): Annotation[] => {
       const target = draftOverride !== undefined ? draftOverride : textDraft
-      if (!target) return annotations
+      if (!target) return annotationsRef.current
       const trimmed = target.value.replace(/\s+$/, '')
       setTextDraft(null)
-      if (!trimmed) return annotations
+      if (!trimmed) return annotationsRef.current
 
       const newAnn: TextAnnotation = {
         id: target.id,
@@ -369,12 +508,12 @@ export const ScreenshotOverlay: FC = () => {
         color: target.color,
         fontSize: target.fontSize,
       }
-      const next = [...annotations, newAnn]
+      const next = [...annotationsRef.current, newAnn]
       setAnnotations(next)
       redoStackRef.current = []
       return next
     },
-    [annotations, textDraft]
+    [textDraft]
   )
 
   const buildExportPayload = useCallback(
@@ -396,11 +535,12 @@ export const ScreenshotOverlay: FC = () => {
   )
 
   const handleCopyDone = useCallback(async () => {
-    if (submitting || !rect) return
+    const activeRect = rectRef.current
+    if (submitting || !activeRect) return
     committedTextOnSubmitRef.current = true
     const finalAnnotations = commitTextDraft()
     setSubmitting(true)
-    const { phys, annotatedPngBase64 } = buildExportPayload(rect, finalAnnotations)
+    const { phys, annotatedPngBase64 } = buildExportPayload(activeRect, finalAnnotations)
     try {
       await invoke('copy_screenshot_region', {
         x: phys.x,
@@ -413,14 +553,15 @@ export const ScreenshotOverlay: FC = () => {
       committedTextOnSubmitRef.current = false
       setSubmitting(false)
     }
-  }, [submitting, rect, commitTextDraft, buildExportPayload])
+  }, [submitting, commitTextDraft, buildExportPayload])
 
   const handleSaveFile = useCallback(async () => {
-    if (submitting || !rect) return
+    const activeRect = rectRef.current
+    if (submitting || !activeRect) return
     committedTextOnSubmitRef.current = true
     const finalAnnotations = commitTextDraft()
     setSubmitting(true)
-    const { phys, annotatedPngBase64 } = buildExportPayload(rect, finalAnnotations)
+    const { phys, annotatedPngBase64 } = buildExportPayload(activeRect, finalAnnotations)
     try {
       await invoke('save_screenshot_file', {
         x: phys.x,
@@ -434,7 +575,28 @@ export const ScreenshotOverlay: FC = () => {
       committedTextOnSubmitRef.current = false
       setSubmitting(false)
     }
-  }, [submitting, rect, commitTextDraft, buildExportPayload])
+  }, [submitting, commitTextDraft, buildExportPayload])
+
+  const handleStartLongshot = useCallback(async () => {
+    const activeRect = rectRef.current
+    if (submitting || !activeRect) return
+    committedTextOnSubmitRef.current = true
+    commitTextDraft()
+    setSubmitting(true)
+    const phys = toPhysicalRect(activeRect)
+    try {
+      await invoke('start_long_screenshot', {
+        x: phys.x,
+        y: phys.y,
+        width: phys.width,
+        height: phys.height,
+      })
+    } catch (err) {
+      committedTextOnSubmitRef.current = false
+      setSubmitting(false)
+      showToast(String(err))
+    }
+  }, [submitting, commitTextDraft, toPhysicalRect, showToast])
 
   const handleVisionAction = useCallback(
     async (opts: {
@@ -446,11 +608,12 @@ export const ScreenshotOverlay: FC = () => {
       modelProviderId?: string
       modelId?: string
     }) => {
-      if (submitting || !rect) return
+      const activeRect = rectRef.current
+      if (submitting || !activeRect) return
       committedTextOnSubmitRef.current = true
       const finalAnnotations = commitTextDraft()
       setSubmitting(true)
-      const { phys, annotatedPngBase64 } = buildExportPayload(rect, finalAnnotations)
+      const { phys, annotatedPngBase64 } = buildExportPayload(activeRect, finalAnnotations)
       const sessionId = `screenshot-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       try {
         await invoke('submit_screenshot_action', {
@@ -475,7 +638,7 @@ export const ScreenshotOverlay: FC = () => {
         setSubmitting(false)
       }
     },
-    [submitting, rect, commitTextDraft, buildExportPayload]
+    [submitting, commitTextDraft, buildExportPayload]
   )
 
   const handleUndo = useCallback(() => {
@@ -508,27 +671,32 @@ export const ScreenshotOverlay: FC = () => {
 
   const handleCopyColor = useCallback(() => {
     const src = sourceDataRef.current
-    if (!src || !preview) return
-    const px = Math.max(0, Math.min(preview.width - 1, Math.floor(cursorCss.x * scaleX)))
-    const py = Math.max(0, Math.min(preview.height - 1, Math.floor(cursorCss.y * scaleY)))
-    const idx = (py * preview.width + px) * 4
+    const p = previewRef.current
+    if (!src || !p) return
+    const { sx, sy } = getScales()
+    const px = Math.max(0, Math.min(p.width - 1, Math.floor(cursorCssRef.current.x * sx)))
+    const py = Math.max(0, Math.min(p.height - 1, Math.floor(cursorCssRef.current.y * sy)))
+    const idx = (py * p.width + px) * 4
     const hex = `#${toHex(src[idx] ?? 0)}${toHex(src[idx + 1] ?? 0)}${toHex(src[idx + 2] ?? 0)}`
     void invoke('copy_to_clipboard', { text: hex }).then(() => {
       showToast(`${t('screenshot.colorCopied')} ${hex}`)
     })
-  }, [preview, cursorCss.x, cursorCss.y, scaleX, scaleY, showToast, t])
+  }, [getScales, showToast, t])
 
   const resetToHover = useCallback(() => {
+    interactionRef.current = { kind: 'idle' }
+    rectRef.current = null
+    redoStackRef.current = []
+    setIsInteracting(false)
     setTextDraft(null)
-    setInteraction({ kind: 'idle' })
     setRect(null)
     setIsSelectionLocked(false)
     setActiveTool(null)
     setAnnotations([])
-    redoStackRef.current = []
-  }, [])
+    paintSelectionChrome(null)
+    magnifierRef.current?.setVisible(true)
+  }, [paintSelectionChrome])
 
-  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -536,11 +704,8 @@ export const ScreenshotOverlay: FC = () => {
 
       if (e.key === 'Escape') {
         e.preventDefault()
-        if (textDraft) {
-          commitTextDraft()
-        } else {
-          handleCancel()
-        }
+        if (textDraft) commitTextDraft()
+        else handleCancel()
         return
       }
 
@@ -566,7 +731,7 @@ export const ScreenshotOverlay: FC = () => {
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        if (rect && isSelectionLocked) {
+        if (rectRef.current && lockedRef.current) {
           e.preventDefault()
           void handleSaveFile()
         }
@@ -574,7 +739,7 @@ export const ScreenshotOverlay: FC = () => {
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        if (rect && isSelectionLocked) {
+        if (rectRef.current && lockedRef.current) {
           e.preventDefault()
           void handleCopyDone()
         }
@@ -587,24 +752,29 @@ export const ScreenshotOverlay: FC = () => {
         return
       }
 
-      if (e.key === 'Enter' && rect && isSelectionLocked) {
+      if (e.key === 'Enter' && rectRef.current && lockedRef.current) {
         e.preventDefault()
         void handleCopyDone()
         return
       }
 
-      if (rect && isSelectionLocked && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      if (
+        rectRef.current &&
+        lockedRef.current &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+      ) {
         e.preventDefault()
-        setRect((prev) => {
-          if (!prev) return prev
-          const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
-          const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
-          return {
-            ...prev,
-            x: Math.max(0, Math.min(viewport.width - prev.width, prev.x + dx)),
-            y: Math.max(0, Math.min(viewport.height - prev.height, prev.y + dy)),
-          }
-        })
+        const prev = rectRef.current
+        const v = viewportRef.current
+        const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+        const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
+        const next = {
+          ...prev,
+          x: Math.max(0, Math.min(v.width - prev.width, prev.x + dx)),
+          y: Math.max(0, Math.min(v.height - prev.height, prev.y + dy)),
+        }
+        rectRef.current = next
+        setRect(next)
       }
     }
 
@@ -616,37 +786,124 @@ export const ScreenshotOverlay: FC = () => {
     handleCancel,
     handleUndo,
     handleRedo,
-    rect,
-    isSelectionLocked,
     handleSaveFile,
     handleCopyDone,
     handleCopyColor,
-    viewport.width,
-    viewport.height,
   ])
-
-  const findWindowAtCss = useCallback(
-    (cssPt: Point): WindowRect | null => {
-      if (!preview?.windows?.length) return null
-      return hitTestWindows(preview.windows, cssPt.x * scaleX, cssPt.y * scaleY)
-    },
-    [preview, scaleX, scaleY]
-  )
 
   const pointInRect = (p: Point, r: SelectionRect) =>
     p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
 
+  // Flush queued pointer move once per animation frame with ZERO React re-renders
+  const flushPointerMove = useCallback(() => {
+    rafIdRef.current = null
+    const raw = pendingMoveRef.current
+    const p = previewRef.current
+    if (!raw || !p) return
+
+    const v = viewportRef.current
+    const pt = clampToViewport(raw.x, raw.y, v.width, v.height)
+    cursorCssRef.current = pt
+    const { sx, sy } = getScales()
+    const physPt = { x: pt.x * sx, y: pt.y * sy }
+    const mode = interactionRef.current
+
+    if (mode.kind === 'idle') {
+      if (!lockedRef.current) {
+        const hit = hitTestWindows(p.windows, physPt.x, physPt.y)
+        hoveredWinRef.current = hit
+        paintSelectionChrome(hit ? toCssRect(hit) : null)
+        magnifierRef.current?.update(pt, physPt, hit)
+      }
+      return
+    }
+
+    if (mode.kind === 'selecting') {
+      const dist = Math.hypot(pt.x - mode.startCss.x, pt.y - mode.startCss.y)
+      if (!mode.moved && dist >= 5) {
+        mode.moved = true
+      }
+      if (mode.moved) {
+        const nextRect = normalizeRect(mode.startCss, pt)
+        rectRef.current = nextRect
+        paintSelectionChrome(nextRect)
+        magnifierRef.current?.update(pt, physPt, toPhysicalRect(nextRect))
+      } else {
+        magnifierRef.current?.update(pt, physPt, mode.hoveredWindow)
+      }
+      return
+    }
+
+    if (mode.kind === 'moving') {
+      const dx = pt.x - mode.startCss.x
+      const dy = pt.y - mode.startCss.y
+      const nx = Math.max(0, Math.min(v.width - mode.originRect.width, mode.originRect.x + dx))
+      const ny = Math.max(0, Math.min(v.height - mode.originRect.height, mode.originRect.y + dy))
+      const nextRect = { ...mode.originRect, x: nx, y: ny }
+      rectRef.current = nextRect
+      paintSelectionChrome(nextRect)
+      return
+    }
+
+    if (mode.kind === 'resizing') {
+      const dx = pt.x - mode.startCss.x
+      const dy = pt.y - mode.startCss.y
+      const nextRect = applyResize(mode.originRect, mode.handle, dx, dy, v.width, v.height)
+      rectRef.current = nextRect
+      paintSelectionChrome(nextRect)
+      magnifierRef.current?.update(pt, physPt, toPhysicalRect(nextRect))
+      return
+    }
+
+    if (mode.kind === 'drawing') {
+      const activeRect = rectRef.current
+      const clampedCss = activeRect
+        ? {
+            x: Math.max(activeRect.x, Math.min(activeRect.x + activeRect.width, pt.x)),
+            y: Math.max(activeRect.y, Math.min(activeRect.y + activeRect.height, pt.y)),
+          }
+        : pt
+      const drawPhys = toPhysicalPoint(clampedCss)
+      const d = mode.draft
+
+      if (d.type === 'rect' || d.type === 'ellipse') {
+        d.width = drawPhys.x - d.x
+        d.height = drawPhys.y - d.y
+      } else if (d.type === 'arrow') {
+        d.x2 = drawPhys.x
+        d.y2 = drawPhys.y
+      } else if (d.type === 'brush' || d.type === 'mosaic') {
+        d.points.push(drawPhys)
+      }
+
+      redrawAnnotations(activeRect, annotationsRef.current, d)
+    }
+  }, [getScales, paintSelectionChrome, toCssRect, toPhysicalRect, toPhysicalPoint, redrawAnnotations])
+
+  const handleRootPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    pendingMoveRef.current = { x: e.clientX, y: e.clientY }
+    if (rafIdRef.current === null) {
+      rafIdRef.current = requestAnimationFrame(flushPointerMove)
+    }
+  }
+
   const handleResizePointerDown = (e: ReactPointerEvent<HTMLDivElement>, handle: ResizeHandle) => {
-    if (submitting || !rect || e.button !== 0) return
+    const activeRect = rectRef.current
+    if (submitting || !activeRect || e.button !== 0) return
     e.stopPropagation()
     e.preventDefault()
     if (textDraft) commitTextDraft()
-    setInteraction({
+    const v = viewportRef.current
+    const pt = clampToViewport(e.clientX, e.clientY, v.width, v.height)
+    interactionRef.current = {
       kind: 'resizing',
       handle,
-      startCss: clampToViewport(e.clientX, e.clientY, viewport.width, viewport.height),
-      originRect: rect,
-    })
+      startCss: pt,
+      originRect: activeRect,
+    }
+    setIsInteracting(true)
+    magnifierRef.current?.setVisible(true)
+    magnifierRef.current?.update(pt, toPhysicalPoint(pt), toPhysicalRect(activeRect))
     rootRef.current?.setPointerCapture(e.pointerId)
   }
 
@@ -659,12 +916,17 @@ export const ScreenshotOverlay: FC = () => {
     if (e.button !== 0) return
 
     e.preventDefault()
-    const pt = clampToViewport(e.clientX, e.clientY, viewport.width, viewport.height)
-    setCursorCss(pt)
+    const v = viewportRef.current
+    const pt = clampToViewport(e.clientX, e.clientY, v.width, v.height)
+    cursorCssRef.current = pt
+    const p = previewRef.current
+    const { sx, sy } = getScales()
 
-    if (!isSelectionLocked || !rect) {
-      const hovered = findWindowAtCss(pt)
-      setInteraction({ kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false })
+    if (!lockedRef.current || !rectRef.current) {
+      const hovered = p ? hitTestWindows(p.windows, pt.x * sx, pt.y * sy) : null
+      interactionRef.current = { kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false }
+      setIsInteracting(true)
+      magnifierRef.current?.setVisible(true)
       e.currentTarget.setPointerCapture(e.pointerId)
       return
     }
@@ -674,9 +936,11 @@ export const ScreenshotOverlay: FC = () => {
       return
     }
 
-    if (pointInRect(pt, rect)) {
+    const activeRect = rectRef.current
+    if (pointInRect(pt, activeRect)) {
       if (!activeTool) {
-        setInteraction({ kind: 'moving', startCss: pt, originRect: rect })
+        interactionRef.current = { kind: 'moving', startCss: pt, originRect: activeRect }
+        setIsInteracting(true)
         e.currentTarget.setPointerCapture(e.pointerId)
         return
       }
@@ -697,7 +961,7 @@ export const ScreenshotOverlay: FC = () => {
       }
 
       if (activeTool === 'step') {
-        const nextIdx = nextStepNumber(annotations)
+        const nextIdx = nextStepNumber(annotationsRef.current)
         setAnnotations((prev) => [
           ...prev,
           {
@@ -741,103 +1005,69 @@ export const ScreenshotOverlay: FC = () => {
           break
       }
 
-      setInteraction({ kind: 'drawing', tool: activeTool, draft })
+      interactionRef.current = { kind: 'drawing', tool: activeTool, draft }
       e.currentTarget.setPointerCapture(e.pointerId)
-    } else if (!activeTool && annotations.length === 0) {
-      const hovered = findWindowAtCss(pt)
+    } else if (!activeTool && annotationsRef.current.length === 0) {
+      const hovered = p ? hitTestWindows(p.windows, pt.x * sx, pt.y * sy) : null
+      rectRef.current = null
+      lockedRef.current = false
       setIsSelectionLocked(false)
       setRect(null)
-      setInteraction({ kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false })
+      interactionRef.current = { kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false }
+      setIsInteracting(true)
+      magnifierRef.current?.setVisible(true)
       e.currentTarget.setPointerCapture(e.pointerId)
-    }
-  }
-
-  const handleRootPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const pt = clampToViewport(e.clientX, e.clientY, viewport.width, viewport.height)
-    setCursorCss(pt)
-
-    if (interaction.kind === 'idle') {
-      if (!isSelectionLocked) {
-        setHoveredWindow(findWindowAtCss(pt))
-      }
-      return
-    }
-
-    if (interaction.kind === 'selecting') {
-      const dist = Math.hypot(pt.x - interaction.startCss.x, pt.y - interaction.startCss.y)
-      if (!interaction.moved && dist >= 5) {
-        setInteraction({ ...interaction, moved: true })
-        setRect(normalizeRect(interaction.startCss, pt))
-      } else if (interaction.moved) {
-        setRect(normalizeRect(interaction.startCss, pt))
-      }
-      return
-    }
-
-    if (interaction.kind === 'moving') {
-      const dx = pt.x - interaction.startCss.x
-      const dy = pt.y - interaction.startCss.y
-      const nx = Math.max(0, Math.min(viewport.width - interaction.originRect.width, interaction.originRect.x + dx))
-      const ny = Math.max(0, Math.min(viewport.height - interaction.originRect.height, interaction.originRect.y + dy))
-      setRect({ ...interaction.originRect, x: nx, y: ny })
-      return
-    }
-
-    if (interaction.kind === 'resizing') {
-      const dx = pt.x - interaction.startCss.x
-      const dy = pt.y - interaction.startCss.y
-      setRect(applyResize(interaction.originRect, interaction.handle, dx, dy, viewport.width, viewport.height))
-      return
-    }
-
-    if (interaction.kind === 'drawing') {
-      const clampedCss = rect
-        ? {
-            x: Math.max(rect.x, Math.min(rect.x + rect.width, pt.x)),
-            y: Math.max(rect.y, Math.min(rect.y + rect.height, pt.y)),
-          }
-        : pt
-      const physPt = toPhysicalPoint(clampedCss)
-      const d = interaction.draft
-      let nextDraft: Annotation = d
-
-      if (d.type === 'rect' || d.type === 'ellipse') {
-        nextDraft = { ...d, width: physPt.x - d.x, height: physPt.y - d.y }
-      } else if (d.type === 'arrow') {
-        nextDraft = { ...d, x2: physPt.x, y2: physPt.y }
-      } else if (d.type === 'brush' || d.type === 'mosaic') {
-        nextDraft = { ...d, points: [...d.points, physPt] }
-      }
-
-      setInteraction({ ...interaction, draft: nextDraft })
     }
   }
 
   const finishInteraction = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (interaction.kind === 'idle') return
+    const current = interactionRef.current
+    if (current.kind === 'idle') return
+
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
     }
 
-    const current = interaction
-    setInteraction({ kind: 'idle' })
+    interactionRef.current = { kind: 'idle' }
+    const v = viewportRef.current
+    const pt = clampToViewport(e.clientX, e.clientY, v.width, v.height)
 
     if (current.kind === 'selecting') {
-      const pt = clampToViewport(e.clientX, e.clientY, viewport.width, viewport.height)
+      setIsInteracting(false)
       if (!current.moved && current.hoveredWindow) {
-        setRect(toCssRect(current.hoveredWindow))
+        const lockedRect = toCssRect(current.hoveredWindow)
+        rectRef.current = lockedRect
+        hoveredWinRef.current = null
+        setRect(lockedRect)
         setIsSelectionLocked(true)
-        setHoveredWindow(null)
+        magnifierRef.current?.setVisible(false)
       } else {
         const finalRect = normalizeRect(current.startCss, pt)
         if (finalRect.width >= 12 && finalRect.height >= 12) {
+          rectRef.current = finalRect
+          hoveredWinRef.current = null
           setRect(finalRect)
           setIsSelectionLocked(true)
-          setHoveredWindow(null)
+          magnifierRef.current?.setVisible(false)
         } else {
+          rectRef.current = null
           setRect(null)
           setIsSelectionLocked(false)
+          paintSelectionChrome(null)
         }
+      }
+      return
+    }
+
+    if (current.kind === 'moving' || current.kind === 'resizing') {
+      setIsInteracting(false)
+      magnifierRef.current?.setVisible(false)
+      if (rectRef.current) {
+        setRect({ ...rectRef.current })
       }
       return
     }
@@ -865,8 +1095,11 @@ export const ScreenshotOverlay: FC = () => {
       }
 
       if (finalized) {
-        setAnnotations((prev) => [...prev, finalized!])
+        const next = [...annotationsRef.current, finalized]
+        setAnnotations(next)
         redoStackRef.current = []
+      } else {
+        redrawAnnotations(rectRef.current, annotationsRef.current, null)
       }
     }
   }
@@ -874,53 +1107,28 @@ export const ScreenshotOverlay: FC = () => {
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault()
     if (submitting) return
-    if (textDraft) {
-      commitTextDraft()
-    } else if (rect || isSelectionLocked) {
-      resetToHover()
-    } else {
-      handleCancel()
-    }
+    if (textDraft) commitTextDraft()
+    else if (rectRef.current || lockedRef.current) resetToHover()
+    else handleCancel()
   }
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (submitting || !isSelectionLocked || !rect || activeTool) return
+    const activeRect = rectRef.current
+    if (submitting || !lockedRef.current || !activeRect || activeTool) return
     const target = e.target as HTMLElement | null
     if (target?.closest('[data-screenshot-bar="true"]')) return
-    const pt = { x: e.clientX, y: e.clientY }
-    if (pointInRect(pt, rect)) {
+    if (pointInRect({ x: e.clientX, y: e.clientY }, activeRect)) {
       void handleCopyDone()
     }
   }
 
-  const activeDisplayRect: SelectionRect | null = useMemo(() => {
-    if (rect && rect.width >= 2 && rect.height >= 2) return rect
-    if (!isSelectionLocked && hoveredWindow && interaction.kind === 'idle') {
-      return toCssRect(hoveredWindow)
-    }
-    return null
-  }, [rect, isSelectionLocked, hoveredWindow, interaction.kind, toCssRect])
-
-  const showToolbar =
-    isSelectionLocked &&
-    Boolean(rect && rect.width >= 12 && rect.height >= 12) &&
-    interaction.kind !== 'selecting' &&
-    interaction.kind !== 'resizing' &&
-    interaction.kind !== 'moving'
-  const showMagnifier =
-    sourceReady && (!isSelectionLocked || interaction.kind === 'selecting' || interaction.kind === 'resizing')
-  const selectionPhys = activeDisplayRect ? toPhysicalRect(activeDisplayRect) : null
-  const cursorPhys = { x: cursorCss.x * scaleX, y: cursorCss.y * scaleY }
-  const isHoverPreview = !isSelectionLocked && interaction.kind === 'idle' && Boolean(hoveredWindow)
-
+  const showToolbar = isSelectionLocked && !isInteracting && Boolean(rect && rect.width >= 12 && rect.height >= 12)
   const rootCursor =
-    interaction.kind === 'moving'
-      ? 'cursor-grabbing'
-      : activeTool === 'text'
-        ? 'cursor-text'
-        : isSelectionLocked && !activeTool
-          ? 'cursor-default'
-          : 'cursor-crosshair'
+    activeTool === 'text'
+      ? 'cursor-text'
+      : isSelectionLocked && !activeTool
+        ? 'cursor-default'
+        : 'cursor-crosshair'
 
   return (
     <div
@@ -936,62 +1144,61 @@ export const ScreenshotOverlay: FC = () => {
       {/* Direct raw RGBA background canvas — zero PNG encode/decode */}
       <canvas ref={bgCanvasRef} className="pointer-events-none block h-full w-full select-none" />
 
-      {!activeDisplayRect && sourceReady && <div className="pointer-events-none fixed inset-0 bg-black/38" />}
+      {/* 4 zero-shadow dark scrims (replaces CPU-expensive 9999px box-shadow) */}
+      <div
+        ref={scrimFullRef}
+        style={{ display: sourceReady ? 'block' : 'none' }}
+        className="pointer-events-none fixed inset-0 z-10 bg-black/48"
+      />
+      <div ref={scrimTopRef} style={{ display: 'none' }} className="pointer-events-none fixed z-10 bg-black/48" />
+      <div ref={scrimBottomRef} style={{ display: 'none' }} className="pointer-events-none fixed z-10 bg-black/48" />
+      <div ref={scrimLeftRef} style={{ display: 'none' }} className="pointer-events-none fixed z-10 bg-black/48" />
+      <div ref={scrimRightRef} style={{ display: 'none' }} className="pointer-events-none fixed z-10 bg-black/48" />
 
-      {/* Top Hint Pill */}
-      {sourceReady && !isSelectionLocked && interaction.kind === 'idle' && (
-        <div className="pointer-events-none fixed top-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/68 px-4 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md">
+      {/* Top Hint Pill (no backdrop-blur for smooth software rendering) */}
+      {sourceReady && !isSelectionLocked && !isInteracting && (
+        <div className="pointer-events-none fixed top-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/78 px-4 py-1.5 text-xs font-medium text-white shadow-md">
           {t('screenshot.hint')}
         </div>
       )}
 
-      {/* Selection / Window Auto-Detect Cutout (QQ blue #1677ff) */}
-      {activeDisplayRect && selectionPhys && (
+      {/* Selection / Window Auto-Detect Cutout (direct DOM positioning via ref) */}
+      <div
+        ref={cutoutRef}
+        style={{ display: 'none' }}
+        className={`fixed z-15 border-[1.5px] border-[#1677ff] ${
+          !isSelectionLocked
+            ? 'pointer-events-none'
+            : activeTool
+              ? 'cursor-crosshair'
+              : 'cursor-move'
+        }`}
+      >
+        {/* Clipped Live Annotation Canvas */}
+        <canvas
+          ref={overlayCanvasRef}
+          style={{ display: isSelectionLocked ? 'block' : 'none' }}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+
+        {/* Physical Dimension Badge */}
         <div
-          style={{
-            left: activeDisplayRect.x,
-            top: activeDisplayRect.y,
-            width: activeDisplayRect.width,
-            height: activeDisplayRect.height,
-            boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.48)',
-          }}
-          className={`fixed z-10 border-[1.5px] ${
-            isHoverPreview
-              ? 'pointer-events-none border-[#1677ff]/90'
-              : activeTool
-                ? 'cursor-crosshair border-[#1677ff]'
-                : 'cursor-move border-[#1677ff]'
-          }`}
-        >
-          {/* Clipped Live Annotation Canvas */}
-          {isSelectionLocked && (
-            <canvas
-              ref={overlayCanvasRef}
-              className="pointer-events-none absolute inset-0 h-full w-full"
+          ref={dimBadgeRef}
+          className="pointer-events-none absolute top-[-22px] left-0 rounded-[3px] bg-black/82 px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-white"
+        />
+
+        {/* 8 Interactive QQ-Style Solid Blue Resize Handles */}
+        {isSelectionLocked &&
+          !isInteracting &&
+          HANDLES.map((h) => (
+            <div
+              key={h.id}
+              onPointerDown={(e) => handleResizePointerDown(e, h.id)}
+              style={{ cursor: h.cursor }}
+              className={`absolute z-20 size-[7px] rounded-[1px] border border-white bg-[#1677ff] shadow-xs ${h.posClass}`}
             />
-          )}
-
-          {/* Physical Dimension Badge */}
-          <div
-            className={`pointer-events-none absolute left-0 rounded-[3px] bg-black/78 px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-white shadow-sm backdrop-blur-xs ${
-              activeDisplayRect.y < 26 ? 'top-1.5 left-1.5' : '-top-[22px]'
-            }`}
-          >
-            {selectionPhys.width} × {selectionPhys.height}
-          </div>
-
-          {/* 8 Interactive QQ-Style Solid Blue Resize Handles */}
-          {isSelectionLocked &&
-            HANDLES.map((h) => (
-              <div
-                key={h.id}
-                onPointerDown={(e) => handleResizePointerDown(e, h.id)}
-                style={{ cursor: h.cursor }}
-                className={`absolute z-20 size-[7px] rounded-[1px] border border-white bg-[#1677ff] shadow-xs ${h.posClass}`}
-              />
-            ))}
-        </div>
-      )}
+          ))}
+      </div>
 
       {/* Inline Text Editor */}
       {textDraft && (
@@ -1011,25 +1218,28 @@ export const ScreenshotOverlay: FC = () => {
             left: textDraft.cssX,
             top: textDraft.cssY,
             color: textDraft.color,
-            fontSize: `${Math.max(12, Math.round(textDraft.fontSize / scaleY))}px`,
+            fontSize: `${Math.max(12, Math.round(textDraft.fontSize / getScales().sy))}px`,
             lineHeight: 1.28,
             fontFamily: '"Noto Sans SC Variable", "Microsoft YaHei", sans-serif',
             textShadow: '0 1px 3px rgba(0,0,0,0.55)',
           }}
-          className="fixed z-35 min-w-[120px] max-w-[420px] resize rounded border border-[#1677ff]/80 bg-black/25 px-1 py-0.5 font-semibold outline-none backdrop-blur-[1px]"
+          className="fixed z-35 min-w-[120px] max-w-[420px] resize rounded border border-[#1677ff]/85 bg-black/35 px-1 py-0.5 font-semibold outline-none"
         />
       )}
 
-      {/* Floating Magnifier HUD */}
-      {showMagnifier && preview && (
+      {/* Imperative High-Speed Magnifier HUD (native drawImage) */}
+      {preview && (
         <MagnifierHud
-          cursorCss={cursorCss}
-          cursorPhys={cursorPhys}
-          selectionPhys={selectionPhys}
+          ref={magnifierRef}
+          sourceCanvas={bgCanvasRef.current}
           sourceData={sourceDataRef.current}
           sourceWidth={preview.width}
           sourceHeight={preview.height}
           copyColorHint={config?.general.language.startsWith('en') ? 'C Copy color' : 'C 复制色值'}
+          initialCursorCss={cursorCssRef.current}
+          initialCursorPhys={{ x: preview.cursorX, y: preview.cursorY }}
+          initialSelectionPhys={hoveredWinRef.current}
+          initialVisible={sourceReady && !isSelectionLocked}
         />
       )}
 
@@ -1048,14 +1258,15 @@ export const ScreenshotOverlay: FC = () => {
           onUndo={handleUndo}
           onVisionAction={(opts) => void handleVisionAction(opts)}
           onSave={() => void handleSaveFile()}
+          onStartLongshot={() => void handleStartLongshot()}
           onCopyDone={() => void handleCopyDone()}
           onCancel={handleCancel}
         />
       )}
 
-      {/* Brief Color Copy Toast */}
+      {/* Brief Color Copy / Error Toast */}
       {toastMsg && (
-        <div className="animate-fade-in pointer-events-none fixed top-14 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-black/80 px-3.5 py-1 text-xs font-medium text-white shadow-lg backdrop-blur-md">
+        <div className="pointer-events-none fixed top-14 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-black/85 px-3.5 py-1 text-xs font-medium text-white shadow-md">
           {toastMsg}
         </div>
       )}

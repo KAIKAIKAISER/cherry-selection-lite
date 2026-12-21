@@ -216,3 +216,94 @@ pub fn reveal_screenshot_overlay(
     let _ = win.set_focus();
     Ok(())
 }
+
+/// Opens the floating live-preview Long Screenshot window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
+pub fn open_longshot_window(
+    app: &AppHandle,
+    capture_abs_x: i32,
+    capture_abs_y: i32,
+    capture_w: u32,
+    _capture_h: u32,
+) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("longshot") {
+        let _ = existing.destroy();
+    }
+
+    let win_w = 288i32;
+    let win_h = 440i32;
+
+    let (pos_x, pos_y) = {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN,
+            };
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vr = vx + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vb = vy + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            let right_x = capture_abs_x + capture_w as i32 + 12;
+            let px = if right_x + win_w <= vr - 8 {
+                right_x
+            } else {
+                (capture_abs_x - win_w - 12).max(vx + 8)
+            };
+            let py = capture_abs_y.clamp(vy + 8, (vb - win_h - 8).max(vy + 8));
+            (px, py)
+        }
+        #[cfg(not(windows))]
+        {
+            (capture_abs_x + capture_w as i32 + 12, capture_abs_y)
+        }
+    };
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "longshot",
+        WebviewUrl::App("index.html?window=longshot".into()),
+    )
+    .title("Long Screenshot")
+    .inner_size(win_w as f64, win_h as f64)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .visible(false);
+
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(WEBVIEW_LOW_MEM_ARGS);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to create longshot window: {e}"))?;
+
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, SetWindowPos, HWND_TOPMOST, SWP_NOSIZE, SWP_SHOWWINDOW,
+            WINDOW_DISPLAY_AFFINITY,
+        };
+        if let Ok(raw) = win.hwnd() {
+            let hwnd = HWND((raw.0 as usize) as *mut c_void);
+            unsafe {
+                // WDA_EXCLUDEFROMCAPTURE (0x11): never captured by BitBlt during auto/manual scroll
+                let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, pos_x, pos_y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win.set_position(PhysicalPosition::new(pos_x, pos_y));
+        let _ = win.show();
+    }
+
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(win)
+}

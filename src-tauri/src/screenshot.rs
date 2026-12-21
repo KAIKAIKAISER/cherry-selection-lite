@@ -37,7 +37,7 @@ pub struct ScreenshotPreviewPayload {
     pub windows: Vec<WindowRect>,
 }
 
-fn encode_rgba_png(rgba: &[u8], width: u32, height: u32, fast: bool) -> Result<Vec<u8>, String> {
+pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32, fast: bool) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let comp = if fast {
         CompressionType::Fast
@@ -470,6 +470,38 @@ pub fn decode_png_base64_to_rgba(b64: &str) -> Result<(Vec<u8>, u32, u32), Strin
     Ok((rgba_img.into_raw(), w, h))
 }
 
+pub fn encode_rgba_for_vision(rgba: &[u8], cw: u32, ch: u32) -> Result<String, String> {
+    let img = RgbaImage::from_raw(cw, ch, rgba.to_vec())
+        .ok_or_else(|| "Failed to build vision image buffer".to_string())?;
+    let max_w = 2048u32;
+    let max_h = 4096u32;
+    let scale_w = if cw > max_w {
+        max_w as f64 / cw as f64
+    } else {
+        1.0
+    };
+    let scale_h = if ch > max_h {
+        max_h as f64 / ch as f64
+    } else {
+        1.0
+    };
+    let scale = scale_w.min(scale_h);
+    let final_img = if scale < 1.0 {
+        let nw = ((cw as f64 * scale).round() as u32).max(1);
+        let nh = ((ch as f64 * scale).round() as u32).max(1);
+        image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let png = encode_rgba_png(
+        final_img.as_raw(),
+        final_img.width(),
+        final_img.height(),
+        false,
+    )?;
+    Ok(BASE64.encode(&png))
+}
+
 pub fn normalize_png_base64_for_vision(b64: &str) -> Result<String, String> {
     let trimmed = b64.trim();
     let raw = BASE64
@@ -479,15 +511,10 @@ pub fn normalize_png_base64_for_vision(b64: &str) -> Result<String, String> {
         .map_err(|e| format!("Invalid annotated PNG image: {e}"))?;
     let rgba_img = dyn_img.to_rgba8();
     let (cw, ch) = rgba_img.dimensions();
-    let max_dim = 2048u32;
-    if cw > max_dim || ch > max_dim {
-        let scale = (max_dim as f64) / (cw.max(ch) as f64);
-        let nw = ((cw as f64 * scale).round() as u32).max(1);
-        let nh = ((ch as f64 * scale).round() as u32).max(1);
-        let resized =
-            image::imageops::resize(&rgba_img, nw, nh, image::imageops::FilterType::Triangle);
-        let png = encode_rgba_png(resized.as_raw(), resized.width(), resized.height(), false)?;
-        Ok(BASE64.encode(&png))
+    let max_w = 2048u32;
+    let max_h = 4096u32;
+    if cw > max_w || ch > max_h {
+        encode_rgba_for_vision(rgba_img.as_raw(), cw, ch)
     } else {
         Ok(trimmed.to_string())
     }

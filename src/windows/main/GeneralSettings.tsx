@@ -159,7 +159,7 @@ export const GeneralSettings: FC<Props> = ({ config, onUpdate, t }) => {
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-foreground">{t('general.about')}</span>
               <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-medium text-primary dark:bg-primary/20 dark:text-emerald-400">
-                v0.6.1
+                v0.7.0
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{t('general.aboutDesc')}</p>

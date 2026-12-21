@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for main, toolbar, action, and screenshot windows",
-  "windows": ["main", "toolbar", "action", "screenshot"],
+  "description": "Default capabilities for main, toolbar, action, screenshot, and longshot windows",
+  "windows": ["main", "toolbar", "action", "screenshot", "longshot"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

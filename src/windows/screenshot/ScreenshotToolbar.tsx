@@ -6,6 +6,7 @@ import {
   ListOrdered,
   MoveUpRight,
   Pencil,
+  ScrollText,
   Square,
   Type,
   Undo2,
@@ -40,6 +41,7 @@ interface ScreenshotToolbarProps {
     modelId?: string
   }) => void
   onSave: () => void
+  onStartLongshot: () => void
   onCopyDone: () => void
   onCancel: () => void
 }
@@ -84,6 +86,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
   onUndo,
   onVisionAction,
   onSave,
+  onStartLongshot,
   onCopyDone,
   onCancel,
 }) => {
@@ -251,6 +254,18 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
       <div className="mx-1 h-[18px] w-px shrink-0 bg-zinc-300 dark:bg-zinc-600/80" />
 
       {/* Output Actions */}
+      <button
+        type="button"
+        disabled={submitting}
+        aria-label={t('screenshot.longshot')}
+        onMouseEnter={(e) => showTip(e, t('screenshot.longshot'))}
+        onMouseLeave={clearTip}
+        onClick={onStartLongshot}
+        className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#1677ff] transition-colors hover:bg-[#1677ff]/12 disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#60a5fa]"
+      >
+        <ScrollText size={15} strokeWidth={1.85} />
+      </button>
+
       <button
         type="button"
         disabled={submitting}

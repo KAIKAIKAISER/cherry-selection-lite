@@ -1,8 +1,12 @@
 use crate::config::{save_config_to_disk, AppConfig, ModelConfig, ProviderConfig};
 use crate::llm::{self, ChatMessage, LlmManager};
+use crate::longshot::{
+    self, stitch_frame, LongshotProgressEvent, LongshotRegion, LongshotSession, StitchOutcome,
+};
 use crate::screenshot::{
     self, crop_rgba_region, crop_to_png_base64, crop_to_png_bytes, decode_png_base64_to_rgba,
-    normalize_png_base64_for_vision, png_bytes_to_jpeg, CapturedMonitor, ScreenshotPreviewPayload,
+    encode_rgba_for_vision, encode_rgba_png, normalize_png_base64_for_vision, png_bytes_to_jpeg,
+    CapturedMonitor, ScreenshotPreviewPayload,
 };
 use crate::selection::{
     clamp_action_position, hide_toolbar_window, show_toolbar_with_payload,
@@ -10,8 +14,8 @@ use crate::selection::{
 };
 use crate::tray::update_tray_labels;
 use crate::windows_mgr::{
-    ensure_action_window, open_or_focus_main_window, prepare_screenshot_overlay,
-    reveal_screenshot_overlay, trim_process_memory,
+    ensure_action_window, open_longshot_window, open_or_focus_main_window,
+    prepare_screenshot_overlay, reveal_screenshot_overlay, trim_process_memory,
 };
 use arboard::{Clipboard, ImageData};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -36,6 +40,7 @@ pub struct AppState {
     pub pending_action: Mutex<Option<ActionTriggerPayload>>,
     pub pending_screenshot: Mutex<Option<CapturedMonitor>>,
     pub screenshot_shortcut_error: Mutex<Option<String>>,
+    pub longshot: Arc<Mutex<Option<LongshotSession>>>,
 }
 
 pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
@@ -612,6 +617,323 @@ pub async fn submit_screenshot_action(
         prompt: request.prompt,
         selected_text: String::new(),
         program_name: "screenshot".to_string(),
+        model_provider_id: request.model_provider_id,
+        model_id: request.model_id,
+        image_base64: Some(b64),
+        image_mime: Some("image/png".to_string()),
+    };
+
+    open_action_window_internal(&app, &state, payload, false)
+}
+
+#[tauri::command]
+pub async fn start_long_screenshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if width < 24 || height < 24 {
+        return Err("Selected region is too small for long screenshot".to_string());
+    }
+
+    let (abs_x, abs_y, cw, ch, initial_frame) = {
+        let guard = state.pending_screenshot.lock();
+        let cap = guard
+            .as_ref()
+            .ok_or_else(|| "No active screenshot buffer".to_string())?;
+        let (rgba, cw, ch) = crop_rgba_region(cap, x, y, width, height)?;
+        (cap.monitor_x + x as i32, cap.monitor_y + y as i32, cw, ch, rgba)
+    };
+
+    hide_and_schedule_screenshot_cleanup(&app, &state);
+
+    // Stop any previous longshot session
+    if let Some(prev) = state.longshot.lock().as_mut() {
+        prev.active = false;
+    }
+
+    let region = LongshotRegion {
+        abs_x,
+        abs_y,
+        width: cw,
+        height: ch,
+    };
+    let session = LongshotSession::new(region, initial_frame);
+    let initial_event = session.build_progress_event();
+    *state.longshot.lock() = Some(session);
+
+    open_longshot_window(&app, abs_x, abs_y, cw, ch)?;
+    let _ = app.emit_to("longshot", "longshot:progress", initial_event);
+
+    let longshot_arc = state.longshot.clone();
+    let app_clone = app.clone();
+    let center_x = abs_x + (cw as i32) / 2;
+    let center_y = abs_y + (ch as i32) / 2;
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let (is_active, is_auto) = {
+                let guard = longshot_arc.lock();
+                match guard.as_ref() {
+                    Some(s) if s.active => (true, s.auto_scrolling),
+                    _ => (false, false),
+                }
+            };
+            if !is_active {
+                break;
+            }
+
+            if is_auto {
+                let _ = tokio::task::spawn_blocking(move || {
+                    longshot::send_scroll_down_at(center_x, center_y);
+                })
+                .await;
+            }
+
+            tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+
+            let still_active = longshot_arc
+                .lock()
+                .as_ref()
+                .map(|s| s.active)
+                .unwrap_or(false);
+            if !still_active {
+                break;
+            }
+
+            let frame_res = tokio::task::spawn_blocking(move || {
+                longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
+            })
+            .await;
+
+            let Ok(Ok(curr_frame)) = frame_res else {
+                continue;
+            };
+
+            let maybe_event = {
+                let mut guard = longshot_arc.lock();
+                let Some(sess) = guard.as_mut() else {
+                    break;
+                };
+                if !sess.active {
+                    break;
+                }
+                match stitch_frame(sess, curr_frame) {
+                    StitchOutcome::Stitched => {
+                        sess.unchanged_streak = 0;
+                        Some(sess.build_progress_event())
+                    }
+                    StitchOutcome::Unchanged => {
+                        if sess.auto_scrolling {
+                            sess.unchanged_streak += 1;
+                            if sess.unchanged_streak >= 3 {
+                                sess.auto_scrolling = false;
+                                sess.reached_bottom = true;
+                                Some(sess.build_progress_event())
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    StitchOutcome::MaxHeightReached => {
+                        sess.auto_scrolling = false;
+                        sess.reached_bottom = true;
+                        Some(sess.build_progress_event())
+                    }
+                    StitchOutcome::NoOverlap => None,
+                }
+            };
+
+            if let Some(ev) = maybe_event {
+                let _ = app_clone.emit_to("longshot", "longshot:progress", ev);
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_longshot_state(state: State<'_, AppState>) -> Option<LongshotProgressEvent> {
+    let guard = state.longshot.lock();
+    guard.as_ref().map(|s| s.build_progress_event())
+}
+
+#[tauri::command]
+pub fn toggle_longshot_auto_scroll(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let ev = {
+        let mut guard = state.longshot.lock();
+        let sess = guard
+            .as_mut()
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        sess.auto_scrolling = enabled;
+        if enabled {
+            sess.reached_bottom = false;
+            sess.unchanged_streak = 0;
+        }
+        sess.build_progress_event()
+    };
+    let _ = app.emit_to("longshot", "longshot:progress", ev);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_longshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(mut sess) = state.longshot.lock().take() {
+        sess.active = false;
+    }
+    if let Some(win) = app.get_webview_window("longshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_longshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (rgba, w, h) = {
+        let mut sess = state
+            .longshot
+            .lock()
+            .take()
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        sess.active = false;
+        sess.compose_full_rgba()
+    };
+
+    if let Some(win) = app.get_webview_window("longshot") {
+        let _ = win.destroy();
+    }
+
+    let mut cb = Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+    cb.set_image(ImageData {
+        width: w as usize,
+        height: h as usize,
+        bytes: Cow::Owned(rgba),
+    })
+    .map_err(|e| format!("Clipboard image write error: {e}"))?;
+
+    trim_process_memory();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_longshot_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    suggested_name: String,
+) -> Result<Option<String>, String> {
+    let (rgba, w, h) = {
+        let mut sess = state
+            .longshot
+            .lock()
+            .take()
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        sess.active = false;
+        sess.compose_full_rgba()
+    };
+
+    if let Some(win) = app.get_webview_window("longshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+
+    let png_bytes = encode_rgba_png(&rgba, w, h, false)?;
+    let default_dir = app
+        .path()
+        .picture_dir()
+        .ok()
+        .or_else(|| app.path().desktop_dir().ok());
+
+    let chosen = tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_file_name(&suggested_name)
+            .add_filter("PNG Image", &["png"])
+            .add_filter("JPEG Image", &["jpg", "jpeg"]);
+        if let Some(dir) = default_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.save_file()
+    })
+    .await
+    .map_err(|e| format!("Save dialog worker error: {e}"))?;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let bytes_to_write = if ext == "jpg" || ext == "jpeg" {
+        png_bytes_to_jpeg(&png_bytes)?
+    } else {
+        png_bytes
+    };
+
+    std::fs::write(&path, &bytes_to_write)
+        .map_err(|e| format!("Failed to save long screenshot file: {e}"))?;
+
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongshotActionRequest {
+    pub session_id: String,
+    pub action_id: String,
+    pub action_name: String,
+    pub is_built_in: bool,
+    pub icon: Option<String>,
+    pub prompt: Option<String>,
+    pub model_provider_id: Option<String>,
+    pub model_id: Option<String>,
+}
+
+#[tauri::command]
+pub async fn submit_longshot_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: LongshotActionRequest,
+) -> Result<(), String> {
+    let (rgba, w, h) = {
+        let mut sess = state
+            .longshot
+            .lock()
+            .take()
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        sess.active = false;
+        sess.compose_full_rgba()
+    };
+
+    if let Some(win) = app.get_webview_window("longshot") {
+        let _ = win.destroy();
+    }
+    trim_process_memory();
+
+    let b64 = encode_rgba_for_vision(&rgba, w, h)?;
+
+    let payload = ActionTriggerPayload {
+        session_id: request.session_id,
+        action_id: request.action_id,
+        action_name: request.action_name,
+        is_built_in: request.is_built_in,
+        icon: request.icon,
+        prompt: request.prompt,
+        selected_text: String::new(),
+        program_name: "longshot".to_string(),
         model_provider_id: request.model_provider_id,
         model_id: request.model_id,
         image_base64: Some(b64),
