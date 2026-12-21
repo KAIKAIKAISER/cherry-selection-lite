@@ -446,15 +446,79 @@ pub fn capture_region_rgba(
 }
 
 #[cfg(windows)]
-pub fn send_scroll_down_at(center_x: i32, center_y: i32) {
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt).is_ok() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(windows)]
+pub fn is_left_mouse_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn is_left_mouse_down() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn point_in_window(win: &tauri::WebviewWindow, x: i32, y: i32, margin: i32) -> bool {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let Ok(raw) = win.hwnd() else {
+        return false;
+    };
+    let hwnd = HWND((raw.0 as usize) as *mut c_void);
+    let mut r = RECT::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut r).is_ok() {
+            return x >= r.left - margin
+                && x <= r.right + margin
+                && y >= r.top - margin
+                && y <= r.bottom + margin;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn point_in_window(_win: &tauri::WebviewWindow, _x: i32, _y: i32, _margin: i32) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn send_scroll_down_at(
+    center_x: i32,
+    center_y: i32,
+    orig_cursor: Option<(i32, i32)>,
+    cursor_in_capture: bool,
+) {
     use std::mem::size_of;
+    use std::time::Duration;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
     unsafe {
-        let _ = SetCursorPos(center_x, center_y);
+        if !cursor_in_capture {
+            let _ = SetCursorPos(center_x, center_y);
+        }
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -469,8 +533,22 @@ pub fn send_scroll_down_at(center_x: i32, center_y: i32) {
             },
         };
         let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+
+        // Immediately restore the user's cursor if we had to temporarily move it into the capture region
+        if !cursor_in_capture {
+            std::thread::sleep(Duration::from_millis(15));
+            if let Some((ox, oy)) = orig_cursor {
+                let _ = SetCursorPos(ox, oy);
+            }
+        }
     }
 }
 
 #[cfg(not(windows))]
-pub fn send_scroll_down_at(_center_x: i32, _center_y: i32) {}
+pub fn send_scroll_down_at(
+    _center_x: i32,
+    _center_y: i32,
+    _orig_cursor: Option<(i32, i32)>,
+    _cursor_in_capture: bool,
+) {
+}

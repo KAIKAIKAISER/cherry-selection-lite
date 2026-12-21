@@ -235,22 +235,36 @@ pub fn open_longshot_window(
     let (pos_x, pos_y) = {
         #[cfg(windows)]
         unsafe {
+            use windows::Win32::Foundation::POINT;
             use windows::Win32::UI::WindowsAndMessaging::{
-                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-                SM_YVIRTUALSCREEN,
+                GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
             };
             let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
             let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let vr = vx + GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let vb = vy + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            let right_x = capture_abs_x + capture_w as i32 + 12;
-            let px = if right_x + win_w <= vr - 8 {
-                right_x
+            let mut cursor = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut cursor).is_ok() {
+                // Anchor right next to the user's current cursor so it never needs hunting
+                let right_x = cursor.x + 16;
+                let px = if right_x + win_w <= vr - 8 {
+                    right_x
+                } else {
+                    (cursor.x - win_w - 16).max(vx + 8)
+                };
+                let py = (cursor.y - 24).clamp(vy + 8, (vb - win_h - 8).max(vy + 8));
+                (px, py)
             } else {
-                (capture_abs_x - win_w - 12).max(vx + 8)
-            };
-            let py = capture_abs_y.clamp(vy + 8, (vb - win_h - 8).max(vy + 8));
-            (px, py)
+                let right_x = capture_abs_x + capture_w as i32 + 12;
+                let px = if right_x + win_w <= vr - 8 {
+                    right_x
+                } else {
+                    (capture_abs_x - win_w - 12).max(vx + 8)
+                };
+                let py = capture_abs_y.clamp(vy + 8, (vb - win_h - 8).max(vy + 8));
+                (px, py)
+            }
         }
         #[cfg(not(windows))]
         {

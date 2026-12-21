@@ -159,6 +159,21 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
       style={{ left: layout.left, top: layout.top }}
       className="fixed z-30 flex h-[34px] flex-nowrap cursor-default items-center gap-[1px] rounded-[4px] border border-[#cfd5de] bg-[#f5f6f8]/98 px-1 text-zinc-700 shadow-[0_4px_16px_rgba(0,0,0,0.24)] backdrop-blur-md dark:border-[#3e424b] dark:bg-[#23262b]/98 dark:text-zinc-200"
     >
+      {/* Long Screenshot (placed at front) */}
+      <button
+        type="button"
+        disabled={submitting}
+        aria-label={t('screenshot.longshot')}
+        onMouseEnter={(e) => showTip(e, t('screenshot.longshot'))}
+        onMouseLeave={clearTip}
+        onClick={onStartLongshot}
+        className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#1677ff] transition-colors hover:bg-[#1677ff]/12 disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#60a5fa]"
+      >
+        <ScrollText size={15} strokeWidth={1.85} />
+      </button>
+
+      <div className="mx-1 h-[18px] w-px shrink-0 bg-zinc-300 dark:bg-zinc-600/80" />
+
       {/* Drawing Tools */}
       {DRAW_TOOLS.map((tool) => {
         const Icon = tool.icon
@@ -254,18 +269,6 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
       <div className="mx-1 h-[18px] w-px shrink-0 bg-zinc-300 dark:bg-zinc-600/80" />
 
       {/* Output Actions */}
-      <button
-        type="button"
-        disabled={submitting}
-        aria-label={t('screenshot.longshot')}
-        onMouseEnter={(e) => showTip(e, t('screenshot.longshot'))}
-        onMouseLeave={clearTip}
-        onClick={onStartLongshot}
-        className="flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#1677ff] transition-colors hover:bg-[#1677ff]/12 disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#60a5fa]"
-      >
-        <ScrollText size={15} strokeWidth={1.85} />
-      </button>
-
       <button
         type="button"
         disabled={submitting}

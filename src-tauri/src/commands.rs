@@ -674,6 +674,8 @@ pub async fn start_long_screenshot(
     let center_y = abs_y + (ch as i32) / 2;
 
     tauri::async_runtime::spawn(async move {
+        let mut last_cursor: Option<(i32, i32)> = longshot::get_cursor_pos();
+
         loop {
             let (is_active, is_auto) = {
                 let guard = longshot_arc.lock();
@@ -686,11 +688,41 @@ pub async fn start_long_screenshot(
                 break;
             }
 
+            let cur = longshot::get_cursor_pos();
+            let mut did_auto_scroll = false;
+
             if is_auto {
-                let _ = tokio::task::spawn_blocking(move || {
-                    longshot::send_scroll_down_at(center_x, center_y);
-                })
-                .await;
+                let lbtn = longshot::is_left_mouse_down();
+                let in_longshot = match (cur, app_clone.get_webview_window("longshot")) {
+                    (Some((cx, cy)), Some(win)) => longshot::point_in_window(&win, cx, cy, 8),
+                    _ => false,
+                };
+                let user_moving = match (last_cursor, cur) {
+                    (Some((lx, ly)), Some((cx, cy))) => {
+                        (cx - lx).abs() > 4 || (cy - ly).abs() > 4
+                    }
+                    _ => false,
+                };
+                last_cursor = cur;
+
+                if !lbtn && !in_longshot && !user_moving {
+                    let in_capture = match cur {
+                        Some((cx, cy)) => {
+                            cx >= abs_x
+                                && cx < abs_x + cw as i32
+                                && cy >= abs_y
+                                && cy < abs_y + ch as i32
+                        }
+                        None => false,
+                    };
+                    let _ = tokio::task::spawn_blocking(move || {
+                        longshot::send_scroll_down_at(center_x, center_y, cur, in_capture);
+                    })
+                    .await;
+                    did_auto_scroll = true;
+                }
+            } else {
+                last_cursor = cur;
             }
 
             tokio::time::sleep(std::time::Duration::from_millis(240)).await;
@@ -727,7 +759,7 @@ pub async fn start_long_screenshot(
                         Some(sess.build_progress_event())
                     }
                     StitchOutcome::Unchanged => {
-                        if sess.auto_scrolling {
+                        if sess.auto_scrolling && did_auto_scroll {
                             sess.unchanged_streak += 1;
                             if sess.unchanged_streak >= 3 {
                                 sess.auto_scrolling = false;
