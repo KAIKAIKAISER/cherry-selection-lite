@@ -16,7 +16,7 @@ use commands::{
     resize_toolbar, save_action_window_size, save_config, save_longshot_file,
     save_screenshot_file, show_screenshot_overlay, show_settings_window, start_llm_stream,
     start_long_screenshot, start_screenshot_capture, stop_llm_stream, submit_longshot_action,
-    submit_screenshot_action, test_provider_connection, toggle_longshot_auto_scroll,
+    submit_screenshot_action, test_provider_connection, set_longshot_capturing,
     trigger_screenshot_internal, trigger_selection_capture, AppState,
 };
 use config::load_config;
@@ -137,7 +137,7 @@ pub fn run() {
             submit_screenshot_action,
             start_long_screenshot,
             get_longshot_state,
-            toggle_longshot_auto_scroll,
+            set_longshot_capturing,
             cancel_longshot,
             copy_longshot,
             save_longshot_file,

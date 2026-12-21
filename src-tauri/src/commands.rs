@@ -661,7 +661,6 @@ pub async fn start_long_screenshot(
         width: cw,
         height: ch,
     };
-    let probes = longshot::scroll_probe_points(&region);
     let session = LongshotSession::new(region, initial_frame);
     let initial_event = session.build_progress_event();
     *state.longshot.lock() = Some(session);
@@ -672,71 +671,23 @@ pub async fn start_long_screenshot(
     let longshot_arc = state.longshot.clone();
     let app_clone = app.clone();
 
+    // 100% manual mouse-wheel driven capture loop (~12.5 Hz when capturing, zero captures when standby/paused)
     tauri::async_runtime::spawn(async move {
-        let mut last_cursor: Option<(i32, i32)> = longshot::get_cursor_pos();
-
         loop {
-            let (is_active, is_auto, probe_idx, probe_failures) = {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+            let (is_active, is_capturing) = {
                 let guard = longshot_arc.lock();
                 match guard.as_ref() {
-                    Some(s) if s.active => (true, s.auto_scrolling, s.active_probe_idx, s.probe_failures),
-                    _ => (false, false, 0, 0),
+                    Some(s) if s.active => (true, s.capturing),
+                    _ => (false, false),
                 }
             };
             if !is_active {
                 break;
             }
-
-            let cur = longshot::get_cursor_pos();
-            let mut did_auto_scroll = false;
-
-            if is_auto {
-                let lbtn = longshot::is_left_mouse_down();
-                let in_longshot = match (cur, app_clone.get_webview_window("longshot")) {
-                    (Some((cx, cy)), Some(win)) => longshot::point_in_window(&win, cx, cy, 8),
-                    _ => false,
-                };
-                let user_moving = match (last_cursor, cur) {
-                    (Some((lx, ly)), Some((cx, cy))) => {
-                        (cx - lx).abs() > 4 || (cy - ly).abs() > 4
-                    }
-                    _ => false,
-                };
-                last_cursor = cur;
-
-                if !lbtn && !in_longshot && !user_moving {
-                    let in_capture = match cur {
-                        Some((cx, cy)) => {
-                            cx >= abs_x
-                                && cx < abs_x + cw as i32
-                                && cy >= abs_y
-                                && cy < abs_y + ch as i32
-                        }
-                        None => false,
-                    };
-                    let (target_x, target_y) = probes[probe_idx % probes.len()];
-                    // Only scroll in-place under cursor on the primary healthy probe; when rotating
-                    // fallback probes to escape nested scrollbars, always target the probe point directly.
-                    let use_cursor_in_place = in_capture && probe_idx == 0 && probe_failures == 0;
-                    let _ = tokio::task::spawn_blocking(move || {
-                        longshot::send_scroll_down_at(target_x, target_y, cur, use_cursor_in_place);
-                    })
-                    .await;
-                    did_auto_scroll = true;
-                }
-            } else {
-                last_cursor = cur;
-            }
-
-            tokio::time::sleep(std::time::Duration::from_millis(240)).await;
-
-            let still_active = longshot_arc
-                .lock()
-                .as_ref()
-                .map(|s| s.active)
-                .unwrap_or(false);
-            if !still_active {
-                break;
+            if !is_capturing {
+                continue;
             }
 
             let frame_res = tokio::task::spawn_blocking(move || {
@@ -753,37 +704,29 @@ pub async fn start_long_screenshot(
                 let Some(sess) = guard.as_mut() else {
                     break;
                 };
-                if !sess.active {
-                    break;
+                if !sess.active || !sess.capturing {
+                    continue;
                 }
                 match stitch_frame(sess, curr_frame) {
                     StitchOutcome::Stitched => {
-                        sess.unchanged_streak = 0;
-                        sess.probe_failures = 0;
+                        sess.overlap_warning = false;
                         Some(sess.build_progress_event())
                     }
-                    StitchOutcome::Unchanged
-                    | StitchOutcome::InnerScrollBlocked
-                    | StitchOutcome::NoOverlap => {
-                        if sess.auto_scrolling && did_auto_scroll {
-                            sess.active_probe_idx = (sess.active_probe_idx + 1) % probes.len();
-                            sess.probe_failures += 1;
-                            if sess.probe_failures >= (probes.len() as u32) + 2 {
-                                sess.auto_scrolling = false;
-                                sess.reached_bottom = true;
-                                Some(sess.build_progress_event())
-                            } else {
-                                None
-                            }
+                    StitchOutcome::NoOverlap => {
+                        if !sess.overlap_warning {
+                            sess.overlap_warning = true;
+                            Some(sess.build_progress_event())
                         } else {
                             None
                         }
                     }
                     StitchOutcome::MaxHeightReached => {
-                        sess.auto_scrolling = false;
-                        sess.reached_bottom = true;
+                        sess.capturing = false;
+                        sess.max_height_reached = true;
+                        sess.overlap_warning = false;
                         Some(sess.build_progress_event())
                     }
+                    StitchOutcome::Unchanged => None,
                 }
             };
 
@@ -803,22 +746,47 @@ pub fn get_longshot_state(state: State<'_, AppState>) -> Option<LongshotProgress
 }
 
 #[tauri::command]
-pub fn toggle_longshot_auto_scroll(
+pub async fn set_longshot_capturing(
     app: AppHandle,
     state: State<'_, AppState>,
-    enabled: bool,
+    capturing: bool,
 ) -> Result<(), String> {
+    let refresh_region = if capturing {
+        let guard = state.longshot.lock();
+        match guard.as_ref() {
+            Some(s) if s.frame_count == 1 && !s.capturing => Some((
+                s.region.abs_x,
+                s.region.abs_y,
+                s.region.width,
+                s.region.height,
+            )),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    // Refresh initial baseline frame when user clicks Start for the first time
+    let fresh_frame = if let Some((rx, ry, rw, rh)) = refresh_region {
+        tokio::task::spawn_blocking(move || longshot::capture_region_rgba(rx, ry, rw, rh))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+    } else {
+        None
+    };
+
     let ev = {
         let mut guard = state.longshot.lock();
         let sess = guard
             .as_mut()
             .ok_or_else(|| "No active long screenshot session".to_string())?;
-        sess.auto_scrolling = enabled;
-        if enabled {
-            sess.reached_bottom = false;
-            sess.unchanged_streak = 0;
-            sess.active_probe_idx = 0;
-            sess.probe_failures = 0;
+        if let Some(frame) = fresh_frame {
+            sess.reset_initial_frame(frame);
+        }
+        sess.capturing = capturing;
+        if capturing {
+            sess.overlap_warning = false;
         }
         sess.build_progress_event()
     };

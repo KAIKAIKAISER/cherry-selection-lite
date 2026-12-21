@@ -229,8 +229,8 @@ pub fn open_longshot_window(
         let _ = existing.destroy();
     }
 
-    let win_w = 288i32;
-    let win_h = 440i32;
+    let win_w = 420i32;
+    let mut win_h = 640i32;
 
     let (pos_x, pos_y) = {
         #[cfg(windows)]
@@ -244,6 +244,7 @@ pub fn open_longshot_window(
             let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let vr = vx + GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let vb = vy + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            win_h = win_h.min((vb - vy - 40).max(420));
             let mut cursor = POINT { x: 0, y: 0 };
             if GetCursorPos(&mut cursor).is_ok() {
                 // Anchor right next to the user's current cursor so it never needs hunting
@@ -279,12 +280,13 @@ pub fn open_longshot_window(
     )
     .title("Long Screenshot")
     .inner_size(win_w as f64, win_h as f64)
+    .min_inner_size(320.0, 400.0)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
-    .resizable(false)
+    .resizable(true)
     .visible(false);
 
     #[cfg(windows)]

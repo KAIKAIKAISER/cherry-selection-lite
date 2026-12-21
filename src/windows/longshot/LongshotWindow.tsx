@@ -12,8 +12,9 @@ interface LongshotProgressEvent {
   width: number
   height: number
   frameCount: number
-  autoScrolling: boolean
-  reachedBottom: boolean
+  capturing: boolean
+  maxHeightReached: boolean
+  overlapWarning: boolean
   previewDataUrl: string
 }
 
@@ -59,9 +60,9 @@ export const LongshotWindow: FC = () => {
     )
   }, [submitting])
 
-  const handleToggleAuto = useCallback(() => {
+  const handleToggleCapturing = useCallback(() => {
     if (!progress || submitting) return
-    void invoke('toggle_longshot_auto_scroll', { enabled: !progress.autoScrolling })
+    void invoke('set_longshot_capturing', { capturing: !progress.capturing })
   }, [progress, submitting])
 
   const handleVisionAction = useCallback(
@@ -99,7 +100,7 @@ export const LongshotWindow: FC = () => {
     }
   }, [])
 
-  // Auto-scroll preview to bottom as new frames stitch in
+  // Auto-scroll preview to bottom as new stitched frames arrive
   useEffect(() => {
     if (!progress || !previewScrollRef.current) return
     if (progress.frameCount > lastFrameCountRef.current) {
@@ -109,7 +110,6 @@ export const LongshotWindow: FC = () => {
     }
   }, [progress])
 
-  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -117,7 +117,7 @@ export const LongshotWindow: FC = () => {
         handleCancel()
       } else if (e.key === ' ') {
         e.preventDefault()
-        handleToggleAuto()
+        handleToggleCapturing()
       } else if (e.key === 'Enter') {
         e.preventDefault()
         handleCopyDone()
@@ -128,7 +128,7 @@ export const LongshotWindow: FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleCancel, handleToggleAuto, handleCopyDone, handleSave])
+  }, [handleCancel, handleToggleCapturing, handleCopyDone, handleSave])
 
   const startDrag = (e: React.MouseEvent) => {
     if (e.button === 0 && (e.target as HTMLElement).closest('button') === null) {
@@ -136,38 +136,59 @@ export const LongshotWindow: FC = () => {
     }
   }
 
-  const statusText = !progress
-    ? t('longshot.autoScrolling')
-    : progress.reachedBottom
-      ? t('longshot.reachedBottom')
-      : progress.autoScrolling
-        ? t('longshot.autoScrolling')
-        : t('longshot.manualHint')
+  const isCapturing = Boolean(progress?.capturing)
+  const hasMultipleFrames = (progress?.frameCount ?? 0) > 1
+  const isMaxHeight = Boolean(progress?.maxHeightReached)
+  const hasOverlapWarn = isCapturing && Boolean(progress?.overlapWarning)
 
-  const statusDotClass = progress?.reachedBottom
+  const statusText = !progress
+    ? t('longshot.readyHint')
+    : isMaxHeight
+      ? t('longshot.maxHeight')
+      : hasOverlapWarn
+        ? t('longshot.overlapWarning')
+        : isCapturing
+          ? t('longshot.capturingHint')
+          : hasMultipleFrames
+            ? t('longshot.pausedHint')
+            : t('longshot.readyHint')
+
+  const statusDotClass = isMaxHeight
     ? 'bg-[#07c160]'
-    : progress?.autoScrolling
-      ? 'bg-[#1677ff] animate-pulse'
-      : 'bg-zinc-400'
+    : hasOverlapWarn
+      ? 'bg-amber-500 animate-pulse'
+      : isCapturing
+        ? 'bg-[#1677ff] animate-pulse'
+        : 'bg-zinc-400'
+
+  const statusBarClass = hasOverlapWarn
+    ? 'border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+    : 'border-border/50 bg-background/65 text-muted-foreground'
+
+  const primaryBtnLabel = isCapturing
+    ? t('longshot.pause')
+    : hasMultipleFrames
+      ? t('longshot.resume')
+      : t('longshot.start')
 
   return (
     <div className="h-screen w-screen bg-transparent p-1 select-none">
-      <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-border/90 bg-popover text-popover-foreground shadow-[0_10px_30px_rgba(0,0,0,0.28)]">
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-border/90 bg-popover text-popover-foreground shadow-[0_12px_36px_rgba(0,0,0,0.3)]">
         {/* Draggable Header */}
         <div
           onMouseDown={startDrag}
-          className="flex h-10 shrink-0 cursor-move items-center justify-between border-b border-border/70 bg-muted/70 px-3"
+          className="flex h-11 shrink-0 cursor-move items-center justify-between border-b border-border/70 bg-muted/75 px-3.5"
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
               <span className={`size-2 shrink-0 rounded-full ${statusDotClass}`} />
               <span>{t('longshot.title')}</span>
+              {progress && (
+                <span className="font-mono text-[10.5px] font-normal text-muted-foreground">
+                  {progress.width} × {progress.height} · {progress.frameCount} {t('longshot.frames')}
+                </span>
+              )}
             </div>
-            {progress && (
-              <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                {progress.width} × {progress.height} · {progress.frameCount} {t('longshot.frames')}
-              </div>
-            )}
           </div>
           <button
             type="button"
@@ -181,45 +202,43 @@ export const LongshotWindow: FC = () => {
         </div>
 
         {/* Status Strip */}
-        <div className="shrink-0 border-b border-border/50 bg-background/60 px-3 py-1 text-[11px] text-muted-foreground">
+        <div className={`shrink-0 border-b px-3.5 py-1.5 text-[11.5px] transition-colors ${statusBarClass}`}>
           {statusText}
         </div>
 
-        {/* Live Stitched Preview */}
-        <div ref={previewScrollRef} className="flex-1 overflow-y-auto bg-zinc-950/90 p-2">
+        {/* Enlarged Live Stitched Preview */}
+        <div ref={previewScrollRef} className="flex-1 overflow-y-auto bg-zinc-950/92 p-2.5">
           {progress?.previewDataUrl ? (
             <img
               src={progress.previewDataUrl}
               alt=""
               draggable={false}
-              className="mx-auto block w-full rounded border border-white/10 object-contain shadow-sm"
+              className="mx-auto block w-full rounded border border-white/12 object-contain shadow-sm"
             />
           ) : (
-            <div className="flex h-full items-center justify-center text-xs text-zinc-400">
-              {t('longshot.autoScrolling')}
+            <div className="flex h-full items-center justify-center px-4 text-center text-xs text-zinc-400">
+              {t('longshot.readyHint')}
             </div>
           )}
         </div>
 
         {/* Control & Action Footer */}
-        <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-t border-border/70 bg-muted/60 px-2">
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-t border-border/70 bg-muted/65 px-3">
+          <button
+            type="button"
+            disabled={submitting || !progress || isMaxHeight}
+            onClick={handleToggleCapturing}
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              isCapturing
+                ? 'border border-amber-500/40 bg-amber-500/15 text-amber-700 hover:bg-amber-500/22 dark:text-amber-300'
+                : 'bg-[#1677ff] text-white shadow-xs hover:bg-[#1677ff]/90'
+            }`}
+          >
+            {isCapturing ? <Pause size={14} /> : <Play size={14} />}
+            <span>{primaryBtnLabel}</span>
+          </button>
+
           <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              disabled={submitting || !progress}
-              onClick={handleToggleAuto}
-              title={progress?.autoScrolling ? t('longshot.pause') : t('longshot.resume')}
-              className={`flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors disabled:opacity-45 ${
-                progress?.autoScrolling
-                  ? 'bg-[#1677ff]/15 text-[#1677ff] hover:bg-[#1677ff]/22'
-                  : 'text-foreground hover:bg-accent'
-              }`}
-            >
-              {progress?.autoScrolling ? <Pause size={14} /> : <Play size={14} />}
-            </button>
-
-            <div className="mx-0.5 h-4 w-px bg-border" />
-
             {BUILTIN_VISION_ACTIONS.map((item) => {
               const label = t(item.labelKey)
               return (
@@ -231,13 +250,13 @@ export const LongshotWindow: FC = () => {
                   onClick={() => handleVisionAction(item.id, label, item.icon)}
                   className="flex size-7 cursor-pointer items-center justify-center rounded-md text-[#10b981] transition-colors hover:bg-[#10b981]/14 disabled:opacity-45"
                 >
-                  <SelectionActionIcon name={item.icon} size={14} />
+                  <SelectionActionIcon name={item.icon} size={15} />
                 </button>
               )
             })}
-          </div>
 
-          <div className="flex items-center gap-0.5">
+            <div className="mx-1 h-4 w-px bg-border" />
+
             <button
               type="button"
               disabled={submitting || !progress}
@@ -245,7 +264,7 @@ export const LongshotWindow: FC = () => {
               title={t('screenshot.save')}
               className="flex size-7 cursor-pointer items-center justify-center rounded-md text-foreground/85 transition-colors hover:bg-accent disabled:opacity-45"
             >
-              <Download size={14} />
+              <Download size={15} />
             </button>
 
             <button
@@ -255,7 +274,7 @@ export const LongshotWindow: FC = () => {
               title={t('screenshot.cancel')}
               className="flex size-7 cursor-pointer items-center justify-center rounded-md text-[#e5484d] transition-colors hover:bg-[#e5484d]/12 disabled:opacity-45"
             >
-              <X size={15} strokeWidth={2.1} />
+              <X size={16} strokeWidth={2.1} />
             </button>
 
             <button
@@ -265,7 +284,7 @@ export const LongshotWindow: FC = () => {
               title={t('screenshot.done')}
               className="flex size-7 cursor-pointer items-center justify-center rounded-md text-[#07c160] transition-colors hover:bg-[#07c160]/14 disabled:opacity-45"
             >
-              <Check size={16} strokeWidth={2.5} />
+              <Check size={17} strokeWidth={2.5} />
             </button>
           </div>
         </div>

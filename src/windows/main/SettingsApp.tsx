@@ -105,7 +105,7 @@ export const SettingsApp: FC = () => {
         </nav>
 
         <div className="flex items-center justify-between border-t border-border/80 px-3 py-2.5 text-xs text-muted-foreground">
-          <span className="font-medium">v0.7.2</span>
+          <span className="font-medium">v0.7.3</span>
           <button
             type="button"
             onClick={cycleTheme}
