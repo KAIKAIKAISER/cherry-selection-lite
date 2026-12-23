@@ -46,9 +46,7 @@ pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    if let Some(state) = app.try_state::<AppState>() {
-        *state.screenshot_shortcut_error.lock() = None;
-    }
+    let mut shortcut_err: Option<String> = None;
 
     let mut sel_sc: Option<Shortcut> = None;
     if config.selection.enabled && config.selection.trigger_mode == "shortcut" {
@@ -60,25 +58,25 @@ pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
 
     if config.selection.screenshot_enabled {
         let raw = config.selection.screenshot_shortcut.trim();
-        match raw.parse::<Shortcut>() {
+        let effective = if raw.is_empty() { "Ctrl+Alt+A" } else { raw };
+        match effective.parse::<Shortcut>() {
             Ok(sc) => {
                 if sel_sc.map(|s| s != sc).unwrap_or(true) {
-                    if let Err(err) = gs.register(sc) {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            *state.screenshot_shortcut_error.lock() =
-                                Some(format!("Failed to register '{}': {}", raw, err));
-                        }
+                    if gs.register(sc).is_err() {
+                        shortcut_err = Some(format!("CONFLICT::{effective}"));
                     }
                 }
             }
-            Err(err) => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    *state.screenshot_shortcut_error.lock() =
-                        Some(format!("Invalid shortcut '{}': {}", raw, err));
-                }
+            Err(_) => {
+                shortcut_err = Some(format!("INVALID::{effective}"));
             }
         }
     }
+
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.screenshot_shortcut_error.lock() = shortcut_err.clone();
+    }
+    let _ = app.emit_to("main", "screenshot:shortcut-status", shortcut_err);
 }
 
 pub fn sync_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
@@ -103,6 +101,19 @@ pub fn save_config(
     state: State<'_, AppState>,
     mut config: AppConfig,
 ) -> Result<AppConfig, String> {
+    let trimmed_ss = config.selection.screenshot_shortcut.trim().to_string();
+    config.selection.screenshot_shortcut = if trimmed_ss.is_empty() {
+        "Ctrl+Alt+A".to_string()
+    } else {
+        trimmed_ss
+    };
+    let trimmed_sel = config.selection.shortcut.trim().to_string();
+    config.selection.shortcut = if trimmed_sel.is_empty() {
+        "Alt+S".to_string()
+    } else {
+        trimmed_sel
+    };
+
     let prev = state.config.read().clone();
 
     let need_autostart_sync = prev.general.autostart != config.general.autostart

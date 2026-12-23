@@ -383,10 +383,31 @@ pub fn load_config(app: &AppHandle) -> AppConfig {
         let _ = save_config_to_disk(app, &cfg);
         return cfg;
     }
-    match fs::read_to_string(&path) {
+    let mut cfg = match fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str::<AppConfig>(&raw).unwrap_or_default(),
-        Err(_) => AppConfig::default(),
+        Err(_) => return AppConfig::default(),
+    };
+    let mut healed = false;
+    let trimmed_ss = cfg.selection.screenshot_shortcut.trim().to_string();
+    if trimmed_ss.is_empty() {
+        cfg.selection.screenshot_shortcut = "Ctrl+Alt+A".to_string();
+        healed = true;
+    } else if trimmed_ss != cfg.selection.screenshot_shortcut {
+        cfg.selection.screenshot_shortcut = trimmed_ss;
+        healed = true;
     }
+    let trimmed_sel = cfg.selection.shortcut.trim().to_string();
+    if trimmed_sel.is_empty() {
+        cfg.selection.shortcut = "Alt+S".to_string();
+        healed = true;
+    } else if trimmed_sel != cfg.selection.shortcut {
+        cfg.selection.shortcut = trimmed_sel;
+        healed = true;
+    }
+    if healed {
+        let _ = save_config_to_disk(app, &cfg);
+    }
+    cfg
 }
 
 pub fn save_config_to_disk(app: &AppHandle, config: &AppConfig) -> Result<(), String> {

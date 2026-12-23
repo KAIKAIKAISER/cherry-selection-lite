@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import {
   AlertTriangle,
   ArrowDown,
@@ -31,6 +32,7 @@ import type { FC } from 'react'
 import { useEffect, useMemo, useState } from 'react'
 import { SELECTABLE_ACTION_ICONS, SelectionActionIcon } from '@/components/SelectionActionIcon'
 import { SelectionToolbarView } from '@/components/SelectionToolbarView'
+import { ShortcutRecorder } from '@/components/ShortcutRecorder'
 import { Switch } from '@/components/Switch'
 import { getAllEnabledModels } from '@/hooks/useConfig'
 import type { TranslationKey } from '@/i18n'
@@ -60,19 +62,31 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
 
   useEffect(() => {
     let active = true
-    const query = () => {
-      void invoke<string | null>('get_screenshot_shortcut_error')
-        .then((err) => {
-          if (active) setShortcutError(err)
-        })
-        .catch(() => {})
-    }
-    const timer = window.setTimeout(query, 450)
+    let unlisten: (() => void) | undefined
+
+    void invoke<string | null>('get_screenshot_shortcut_error')
+      .then((err) => {
+        if (active) setShortcutError(err)
+      })
+      .catch(() => {})
+
+    void listen<string | null>('screenshot:shortcut-status', (e) => {
+      if (active) setShortcutError(e.payload)
+    })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn
+        } else {
+          fn()
+        }
+      })
+      .catch(() => {})
+
     return () => {
       active = false
-      window.clearTimeout(timer)
+      unlisten?.()
     }
-  }, [selection.screenshotShortcut, selection.screenshotEnabled])
+  }, [])
 
   const patchSelection = (patch: Partial<AppConfig['selection']>) => {
     onUpdate((prev) => ({
@@ -349,12 +363,13 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   <Command size={15} strokeWidth={1.75} className="text-muted-foreground" />
                   <span>{t('selection.shortcut')}</span>
                 </span>
-                <input
-                  type="text"
-                  value={selection.shortcut}
-                  onChange={(e) => patchSelection({ shortcut: e.target.value })}
-                  placeholder="Alt+S"
-                  className="h-[34px] w-44 rounded-[8px] border border-input bg-card px-3 text-sm text-foreground outline-none focus:border-primary"
+                <ShortcutRecorder
+                  value={(selection.shortcut ?? '').trim() || 'Alt+S'}
+                  defaultValue="Alt+S"
+                  recordingHint={t('selection.shortcutRecording')}
+                  clickHint={t('selection.shortcutClickToRecord')}
+                  resetTitle={t('selection.shortcutReset')}
+                  onChange={(shortcut) => patchSelection({ shortcut })}
                 />
               </div>
             )}
@@ -424,20 +439,36 @@ export const SelectionAssistantSettings: FC<Props> = ({ config, onUpdate, t }) =
                   <Command size={16} strokeWidth={1.75} className="text-muted-foreground" />
                   <span>{t('selection.screenshotShortcut')}</span>
                 </span>
-                <input
-                  type="text"
-                  value={selection.screenshotShortcut ?? 'Ctrl+Alt+A'}
-                  onChange={(e) => patchSelection({ screenshotShortcut: e.target.value })}
-                  placeholder="Ctrl+Alt+A"
-                  className="h-[34px] w-44 rounded-[8px] border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                <ShortcutRecorder
+                  value={(selection.screenshotShortcut ?? '').trim() || 'Ctrl+Alt+A'}
+                  defaultValue="Ctrl+Alt+A"
+                  recordingHint={t('selection.shortcutRecording')}
+                  clickHint={t('selection.shortcutClickToRecord')}
+                  resetTitle={t('selection.shortcutReset')}
+                  onChange={(screenshotShortcut) => patchSelection({ screenshotShortcut })}
                 />
               </div>
               {shortcutError && (
                 <div className="mt-2.5 flex items-start gap-2 rounded-[8px] border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                   <AlertTriangle size={14} strokeWidth={2} className="mt-0.5 shrink-0" />
-                  <div className="min-w-0 space-y-0.5">
-                    <div>{t('selection.screenshotShortcutConflict')}</div>
-                    <div className="font-mono text-[11px] opacity-80 break-all">{shortcutError}</div>
+                  <div className="min-w-0 space-y-1">
+                    {shortcutError.startsWith('INVALID::') ? (
+                      <div>{t('selection.screenshotShortcutInvalid')}</div>
+                    ) : shortcutError.startsWith('CONFLICT::') ? (
+                      <>
+                        <div>{t('selection.screenshotShortcutConflict')}</div>
+                        {shortcutError.slice('CONFLICT::'.length) && (
+                          <span className="inline-block rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium">
+                            {shortcutError.slice('CONFLICT::'.length)}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div>{t('selection.screenshotShortcutConflict')}</div>
+                        <div className="font-mono text-[11px] opacity-80 break-all">{shortcutError}</div>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
