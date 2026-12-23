@@ -377,8 +377,8 @@ pub fn open_longshot_window(
         let _ = existing.destroy();
     }
 
-    let logical_w = 380.0f64;
-    let logical_h = 640.0f64;
+    let logical_w = 344.0f64;
+    let logical_h = 580.0f64;
 
     let builder = WebviewWindowBuilder::new(
         app,
@@ -387,7 +387,7 @@ pub fn open_longshot_window(
     )
     .title("Long Screenshot")
     .inner_size(logical_w, logical_h)
-    .min_inner_size(340.0, 420.0)
+    .min_inner_size(316.0, 400.0)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
@@ -440,14 +440,14 @@ pub fn open_longshot_window(
                     (0, 0, 1920, 1040)
                 };
 
-                let mon_w = (work_r - work_l).max(360);
-                let mon_h = (work_b - work_t).max(420);
+                let mon_w = (work_r - work_l).max(336);
+                let mon_h = (work_b - work_t).max(400);
                 let phys_w = ((logical_w * scale).round() as i32)
                     .min(mon_w - 24)
-                    .max(340);
+                    .max(316);
                 let phys_h = ((logical_h * scale).round() as i32)
                     .min(mon_h - 24)
-                    .max(420);
+                    .max(400);
 
                 let right_x = capture_abs_x + capture_w as i32 + 14;
                 let left_x = capture_abs_x - phys_w - 14;
