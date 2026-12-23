@@ -8,9 +8,9 @@ mod win_impl {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ,
-        KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
+        REG_BINARY, REG_SZ, REG_VALUE_TYPE,
     };
 
     const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -192,19 +192,9 @@ mod win_impl {
 
             unsafe {
                 let mut hkey = HKEY::default();
-                RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    PCWSTR(subkey.as_ptr()),
-                    0,
-                    PCWSTR::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_SET_VALUE | KEY_QUERY_VALUE,
-                    None,
-                    &mut hkey,
-                    None,
-                )
-                .ok()
-                .map_err(|e| format!("Failed to open HKCU Run registry key: {e}"))?;
+                RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &mut hkey)
+                    .ok()
+                    .map_err(|e| format!("Failed to open HKCU Run registry key: {e}"))?;
 
                 let bytes = std::slice::from_raw_parts(cmd_w.as_ptr() as *const u8, cmd_w.len() * 2);
                 let write_res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(bytes));
