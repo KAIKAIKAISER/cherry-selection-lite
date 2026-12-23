@@ -279,6 +279,25 @@ fn full_row_mae(
     ((sum as f32) / ((cols.len() * 3) as f32), changed_cols)
 }
 
+fn row_energy(frame: &[u8], stride: usize, y: usize, cols: &[usize]) -> f32 {
+    if cols.len() < 2 {
+        return 0.0;
+    }
+    let base = y * stride;
+    let mut sum = 0u64;
+    let mut prev_lum = {
+        let i = base + cols[0] * 4;
+        (frame[i] as i32 + frame[i + 1] as i32 + frame[i + 2] as i32) / 3
+    };
+    for &c in &cols[1..] {
+        let i = base + c * 4;
+        let lum = (frame[i] as i32 + frame[i + 1] as i32 + frame[i + 2] as i32) / 3;
+        sum += (lum - prev_lum).unsigned_abs() as u64;
+        prev_lum = lum;
+    }
+    (sum as f32) / ((cols.len() - 1) as f32)
+}
+
 fn select_active_columns_2d(
     prev: &[u8],
     curr: &[u8],
