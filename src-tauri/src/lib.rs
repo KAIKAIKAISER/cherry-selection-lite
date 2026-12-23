@@ -1,3 +1,4 @@
+mod autostart;
 mod commands;
 mod config;
 mod llm;
@@ -49,7 +50,8 @@ pub fn run() {
         }))
         .setup(|app| {
             let handle = app.handle().clone();
-            let initial_config = load_config(&handle);
+            let mut initial_config = load_config(&handle);
+            autostart::reconcile_on_startup(&handle, &mut initial_config);
             let config_arc = Arc::new(RwLock::new(initial_config.clone()));
             let llm_arc = Arc::new(LlmManager::new());
 

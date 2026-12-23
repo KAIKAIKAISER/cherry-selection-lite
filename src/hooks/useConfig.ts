@@ -26,7 +26,15 @@ export function useConfig() {
     const toSave = pendingSaveRef.current
     if (toSave) {
       pendingSaveRef.current = null
-      void invoke<AppConfig>('save_config', { config: toSave })
+      void invoke<AppConfig>('save_config', { config: toSave }).catch(() => {
+        void invoke<AppConfig>('get_config')
+          .then((actual) => {
+            latestConfigRef.current = actual
+            setConfig(actual)
+            applyThemeClass(actual.general.theme)
+          })
+          .catch(() => {})
+      })
     }
   }, [])
 

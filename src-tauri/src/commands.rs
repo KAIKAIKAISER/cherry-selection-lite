@@ -30,7 +30,6 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, W
 static SCREENSHOT_CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 static SCREENSHOT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SCREENSHOT_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
-use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub struct AppState {
@@ -82,18 +81,19 @@ pub fn sync_global_shortcut(app: &AppHandle, config: &AppConfig) {
     }
 }
 
-pub fn sync_autostart(app: &AppHandle, enabled: bool) {
-    let manager = app.autolaunch();
-    if enabled {
-        let _ = manager.enable();
-    } else {
-        let _ = manager.disable();
-    }
+pub fn sync_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    crate::autostart::set_enabled(app, enabled, true)
 }
 
 #[tauri::command]
-pub fn get_config(state: State<'_, AppState>) -> AppConfig {
-    state.config.read().clone()
+pub fn get_config(app: AppHandle, state: State<'_, AppState>) -> AppConfig {
+    let mut cfg = state.config.read().clone();
+    let effective = crate::autostart::is_effectively_enabled(&app);
+    if cfg.general.autostart != effective {
+        cfg.general.autostart = effective;
+        state.config.write().general.autostart = effective;
+    }
+    cfg
 }
 
 #[tauri::command]
@@ -101,15 +101,24 @@ pub fn save_config(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> Result<AppConfig, String> {
+    let prev = state.config.read().clone();
+
+    let need_autostart_sync = prev.general.autostart != config.general.autostart
+        || (config.general.autostart && !crate::autostart::is_effectively_enabled(&app));
+    if need_autostart_sync {
+        if let Err(err) = sync_autostart(&app, config.general.autostart) {
+            let actual = crate::autostart::is_effectively_enabled(&app);
+            config.general.autostart = actual;
+            state.config.write().general.autostart = actual;
+            let _ = app.emit_to(window.label(), "config:updated", state.config.read().clone());
+            return Err(err);
+        }
+    }
+
     save_config_to_disk(&app, &config)?;
-    let prev = {
-        let mut guard = state.config.write();
-        let old = guard.clone();
-        *guard = config.clone();
-        old
-    };
+    *state.config.write() = config.clone();
 
     let shortcut_changed = prev.selection.enabled != config.selection.enabled
         || prev.selection.trigger_mode != config.selection.trigger_mode
@@ -118,10 +127,6 @@ pub fn save_config(
         || prev.selection.screenshot_shortcut != config.selection.screenshot_shortcut;
     if shortcut_changed {
         sync_global_shortcut(&app, &config);
-    }
-
-    if prev.general.autostart != config.general.autostart {
-        sync_autostart(&app, config.general.autostart);
     }
 
     if prev.selection.enabled != config.selection.enabled
