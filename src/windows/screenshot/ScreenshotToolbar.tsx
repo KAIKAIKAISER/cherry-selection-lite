@@ -503,7 +503,6 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                   <QqBlurIcon size={18} />
                 </button>
               </div>
-              {renderSizeDots()}
               <div className="h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
               <label className="flex items-center gap-2 text-xs text-[#4b5563]">
                 <span>{t('screenshot.blurIntensity')}</span>

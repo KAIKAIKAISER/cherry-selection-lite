@@ -27,7 +27,6 @@ import type {
   ToolStyle,
 } from './types'
 import {
-  mosaicBrushRadiusForSize,
   QQ_PALETTE,
   stepRadiusForSize,
   strokeWidthForSize,
@@ -415,6 +414,21 @@ export const ScreenshotOverlay: FC = () => {
       }
       if (draft) {
         drawAnnotation(ctx, draft, srcData, p.width, p.height, -physCrop.x, -physCrop.y)
+        if (draft.type === 'mosaic') {
+          const { sx } = getScales()
+          const mx = (draft.width < 0 ? draft.x + draft.width : draft.x) - physCrop.x
+          const my = (draft.height < 0 ? draft.y + draft.height : draft.y) - physCrop.y
+          const mw = Math.abs(draft.width)
+          const mh = Math.abs(draft.height)
+          if (mw >= 1 && mh >= 1) {
+            ctx.save()
+            ctx.strokeStyle = '#059669'
+            ctx.lineWidth = Math.max(1, 1.25 * sx)
+            ctx.setLineDash([4 * sx, 3 * sx])
+            ctx.strokeRect(mx, my, mw, mh)
+            ctx.restore()
+          }
+        }
       }
       if (selectedAnn && !draft) {
         const { sx } = getScales()
@@ -1195,8 +1209,7 @@ export const ScreenshotOverlay: FC = () => {
             }
           }
         }
-        const canSelectAny = !activeToolRef.current || activeToolRef.current !== 'mosaic'
-        if (canSelectAny && rectRef.current && pointInRect(pt, rectRef.current)) {
+        if (rectRef.current && pointInRect(pt, rectRef.current)) {
           const hit = hitTestAnnotation(annotationsRef.current, physPt, sx)
           if (hit && (!activeToolRef.current || hit.id === selId || hit.type === 'text')) {
             nextCursor = hit.type === 'text' && activeToolRef.current === 'text' ? 'text' : 'move'
@@ -1500,9 +1513,11 @@ export const ScreenshotOverlay: FC = () => {
           draft = {
             id,
             type: 'mosaic',
-            points: [physPt],
+            x: physPt.x,
+            y: physPt.y,
+            width: 0,
+            height: 0,
             blockSize: toolStyle.mosaicIntensity,
-            brushRadius: mosaicBrushRadiusForSize(toolStyle.size),
             mode: toolStyle.mosaicMode,
           }
           break
@@ -1597,7 +1612,7 @@ export const ScreenshotOverlay: FC = () => {
 
     if (current.kind === 'drawing') {
       let finalized: Annotation | null = current.draft
-      if (finalized.type === 'rect' || finalized.type === 'ellipse') {
+      if (finalized.type === 'rect' || finalized.type === 'ellipse' || finalized.type === 'mosaic') {
         const nw = Math.abs(finalized.width)
         const nh = Math.abs(finalized.height)
         if (nw < 3 && nh < 3) {
@@ -1623,8 +1638,7 @@ export const ScreenshotOverlay: FC = () => {
         setSelectedAnnId(finalized.id)
       } else {
         // Tiny click without dragging -> select existing annotation underneath if present
-        const hit =
-          activeTool !== 'mosaic' ? hitTestAnnotation(annotationsRef.current, physPt, sx) : null
+        const hit = hitTestAnnotation(annotationsRef.current, physPt, sx)
         if (hit) {
           setSelectedAnnId(hit.id)
         } else {

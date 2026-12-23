@@ -686,25 +686,22 @@ pub async fn start_long_screenshot(
     tauri::async_runtime::spawn(async move {
         let mut was_auto_scrolling = false;
         let mut probe_idx: usize = 0;
-        let mut unchanged_streak: u32 = 0;
-        let mut last_auto_cursor: Option<(i32, i32)> = None;
-        let delta_notches = if ch < 500 { 2 } else { 3 };
+        let mut last_stitched_at = std::time::Instant::now();
+        let mut last_probe_rotate = std::time::Instant::now();
+        let mut last_scroll_at =
+            std::time::Instant::now() - std::time::Duration::from_millis(200);
+        let mut last_preview_emit = std::time::Instant::now();
+        let mut dirty_preview = false;
+        let mut no_overlap_since: Option<std::time::Instant> = None;
 
         loop {
-            let (is_active, is_auto, is_capturing, prev_snapshot) = {
+            tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+
+            let (is_active, is_auto, is_capturing) = {
                 let guard = longshot_arc.lock();
                 match guard.as_ref() {
-                    Some(s) if s.active => (
-                        true,
-                        s.auto_scrolling,
-                        s.capturing,
-                        if !s.auto_scrolling && s.capturing {
-                            Some(s.prev_frame.clone())
-                        } else {
-                            None
-                        },
-                    ),
-                    _ => (false, false, false, None),
+                    Some(s) if s.active => (true, s.auto_scrolling, s.capturing),
+                    _ => (false, false, false),
                 }
             };
 
@@ -716,148 +713,16 @@ pub async fn start_long_screenshot(
                 if !was_auto_scrolling {
                     was_auto_scrolling = true;
                     probe_idx = 0;
-                    unchanged_streak = 0;
-                    let (px, py) = probes[probe_idx];
-                    longshot::set_cursor_pos(px, py);
-                    last_auto_cursor = Some((px, py));
-                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    last_stitched_at = std::time::Instant::now();
+                    last_probe_rotate = std::time::Instant::now();
+                    last_scroll_at =
+                        std::time::Instant::now() - std::time::Duration::from_millis(200);
                 }
 
-                // Pause immediately if user moves the mouse away manually (zero cursor hijacking)
-                if let (Some((lx, ly)), Some((cx, cy))) = (last_auto_cursor, longshot::get_cursor_pos()) {
-                    if (cx - lx).abs() > 28 || (cy - ly).abs() > 28 {
-                        let ev = {
-                            let mut guard = longshot_arc.lock();
-                            if let Some(sess) = guard.as_mut() {
-                                sess.auto_scrolling = false;
-                                Some(sess.build_progress_event())
-                            } else {
-                                None
-                            }
-                        };
-                        was_auto_scrolling = false;
-                        last_auto_cursor = None;
-                        if let Some(ev) = ev {
-                            let _ = app_clone.emit_to("longshot", "longshot:progress", ev);
-                        }
-                        continue;
-                    }
-                }
-
-                let (px, py) = probes[probe_idx];
-                let use_fallback_msg = unchanged_streak > 0;
-                let _ = tokio::task::spawn_blocking(move || {
-                    longshot::send_wheel_down(delta_notches);
-                    if use_fallback_msg {
-                        longshot::send_wheel_to_window_at(px, py, delta_notches);
-                    }
-                })
-                .await;
-
-                tokio::time::sleep(std::time::Duration::from_millis(220)).await;
-
-                // Wait for browser smooth-scroll animation to settle before stitching
-                let mut settled_frame = tokio::task::spawn_blocking(move || {
-                    longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
-                })
-                .await
-                .ok()
-                .and_then(|r| r.ok());
-
-                for _ in 0..4 {
-                    tokio::time::sleep(std::time::Duration::from_millis(70)).await;
-                    let next_frame = tokio::task::spawn_blocking(move || {
-                        longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
-                    })
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok());
-
-                    match (settled_frame.as_ref(), next_frame) {
-                        (Some(prev_c), Some(curr_c)) => {
-                            let mae = longshot::frame_quick_mae(prev_c, &curr_c, cw, ch);
-                            settled_frame = Some(curr_c);
-                            if mae < 0.8 {
-                                break;
-                            }
-                        }
-                        (_, Some(curr_c)) => {
-                            settled_frame = Some(curr_c);
-                            break;
-                        }
-                        _ => break,
-                    }
-                }
-
-                let Some(curr_frame) = settled_frame else {
-                    continue;
-                };
-
-                let mut need_final_bottom_check = false;
-                let mut next_probe_move: Option<(i32, i32)> = None;
-
-                let maybe_event = {
-                    let mut guard = longshot_arc.lock();
-                    let Some(sess) = guard.as_mut() else {
-                        break;
-                    };
-                    if !sess.active || !sess.auto_scrolling {
-                        continue;
-                    }
-                    match stitch_frame(sess, curr_frame) {
-                        StitchOutcome::Stitched => {
-                            unchanged_streak = 0;
-                            sess.reached_bottom = false;
-                            sess.overlap_warning = false;
-                            Some(sess.build_progress_event())
-                        }
-                        StitchOutcome::Unchanged => {
-                            unchanged_streak += 1;
-                            if unchanged_streak < 3 {
-                                probe_idx = (probe_idx + 1) % probes.len();
-                                let pt = probes[probe_idx];
-                                next_probe_move = Some(pt);
-                                None
-                            } else {
-                                need_final_bottom_check = true;
-                                None
-                            }
-                        }
-                        StitchOutcome::NoOverlap => {
-                            sess.auto_scrolling = false;
-                            sess.overlap_warning = true;
-                            Some(sess.build_progress_event())
-                        }
-                        StitchOutcome::MaxHeightReached => {
-                            sess.auto_scrolling = false;
-                            sess.capturing = false;
-                            sess.max_height_reached = true;
-                            sess.overlap_warning = false;
-                            Some(sess.build_progress_event())
-                        }
-                    }
-                };
-
-                if let Some((nx, ny)) = next_probe_move {
-                    longshot::set_cursor_pos(nx, ny);
-                    last_auto_cursor = Some((nx, ny));
-                }
-
-                if need_final_bottom_check {
-                    tokio::time::sleep(std::time::Duration::from_millis(140)).await;
-                    let final_cap = tokio::task::spawn_blocking(move || {
-                        longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
-                    })
-                    .await
-                    .ok()
-                    .and_then(|r| r.ok());
-
+                if last_stitched_at.elapsed() >= std::time::Duration::from_millis(1600) {
                     let ev = {
                         let mut guard = longshot_arc.lock();
                         if let Some(sess) = guard.as_mut() {
-                            if let Some(f) = final_cap {
-                                let _ = stitch_frame(sess, f);
-                            }
                             sess.auto_scrolling = false;
                             sess.reached_bottom = true;
                             Some(sess.build_progress_event())
@@ -866,98 +731,100 @@ pub async fn start_long_screenshot(
                         }
                     };
                     was_auto_scrolling = false;
-                    last_auto_cursor = None;
+                    dirty_preview = false;
                     if let Some(ev) = ev {
                         let _ = app_clone.emit_to("longshot", "longshot:progress", ev);
+                        last_preview_emit = std::time::Instant::now();
                     }
-                } else if let Some(ev) = maybe_event {
-                    let _ = app_clone.emit_to("longshot", "longshot:progress", ev);
+                    continue;
+                }
+
+                if last_stitched_at.elapsed() >= std::time::Duration::from_millis(550)
+                    && last_probe_rotate.elapsed() >= std::time::Duration::from_millis(550)
+                {
+                    probe_idx = (probe_idx + 1) % probes.len();
+                    last_probe_rotate = std::time::Instant::now();
+                }
+
+                if last_scroll_at.elapsed() >= std::time::Duration::from_millis(140) {
+                    let (px, py) = probes[probe_idx];
+                    let _ = tokio::task::spawn_blocking(move || {
+                        longshot::send_wheel_step_no_cursor(px, py, -120);
+                    })
+                    .await;
+                    last_scroll_at = std::time::Instant::now();
                 }
             } else {
                 was_auto_scrolling = false;
-                last_auto_cursor = None;
-                tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+            }
 
-                if !is_capturing {
-                    continue;
-                }
-                let Some(prev_bytes) = prev_snapshot else {
-                    continue;
-                };
+            let mut emit_immediately: Option<LongshotProgressEvent> = None;
 
-                let Ok(Ok(frame_a)) = tokio::task::spawn_blocking(move || {
+            if is_capturing {
+                if let Ok(Ok(curr_frame)) = tokio::task::spawn_blocking(move || {
                     longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
                 })
                 .await
-                else {
-                    continue;
-                };
-
-                let diff_from_prev = longshot::frame_quick_mae(&prev_bytes, &frame_a, cw, ch);
-                if diff_from_prev < 0.8 {
-                    continue;
-                }
-
-                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-
-                let frame_b_opt = tokio::task::spawn_blocking(move || {
-                    longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
-                })
-                .await
-                .ok()
-                .and_then(|r| r.ok());
-
-                let (target_frame, ready) = match frame_b_opt {
-                    Some(frame_b) => {
-                        let settle_mae = longshot::frame_quick_mae(&frame_a, &frame_b, cw, ch);
-                        if settle_mae < 0.8 {
-                            (frame_b, true)
-                        } else if diff_from_prev >= 12.0 {
-                            (frame_a, true)
-                        } else {
-                            (frame_b, false)
-                        }
-                    }
-                    None => (frame_a, true),
-                };
-
-                if !ready {
-                    continue;
-                }
-
-                let maybe_event = {
+                {
                     let mut guard = longshot_arc.lock();
                     let Some(sess) = guard.as_mut() else {
                         break;
                     };
-                    if !sess.active || sess.auto_scrolling || !sess.capturing {
-                        continue;
-                    }
-                    match stitch_frame(sess, target_frame) {
-                        StitchOutcome::Stitched => {
-                            sess.overlap_warning = false;
-                            sess.reached_bottom = false;
-                            Some(sess.build_progress_event())
-                        }
-                        StitchOutcome::NoOverlap => {
-                            if !sess.overlap_warning {
-                                sess.overlap_warning = true;
-                                Some(sess.build_progress_event())
-                            } else {
-                                None
+                    if sess.active && sess.capturing {
+                        let quick_diff =
+                            longshot::frame_quick_mae(&sess.prev_frame, &curr_frame, cw, ch);
+                        if quick_diff >= 0.5 {
+                            match stitch_frame(sess, curr_frame) {
+                                StitchOutcome::Stitched => {
+                                    dirty_preview = true;
+                                    last_stitched_at = std::time::Instant::now();
+                                    no_overlap_since = None;
+                                    sess.reached_bottom = false;
+                                    sess.overlap_warning = false;
+                                }
+                                StitchOutcome::NoOverlap => {
+                                    let now = std::time::Instant::now();
+                                    let started = *no_overlap_since.get_or_insert(now);
+                                    if now.duration_since(started)
+                                        >= std::time::Duration::from_millis(450)
+                                        && !sess.overlap_warning
+                                    {
+                                        sess.overlap_warning = true;
+                                        emit_immediately = Some(sess.build_progress_event());
+                                        dirty_preview = false;
+                                    }
+                                }
+                                StitchOutcome::MaxHeightReached => {
+                                    sess.auto_scrolling = false;
+                                    sess.capturing = false;
+                                    sess.max_height_reached = true;
+                                    sess.overlap_warning = false;
+                                    emit_immediately = Some(sess.build_progress_event());
+                                    dirty_preview = false;
+                                }
+                                StitchOutcome::Unchanged => {}
                             }
                         }
-                        StitchOutcome::MaxHeightReached => {
-                            sess.capturing = false;
-                            sess.max_height_reached = true;
-                            sess.overlap_warning = false;
-                            Some(sess.build_progress_event())
-                        }
-                        StitchOutcome::Unchanged => None,
                     }
-                };
+                }
+            }
 
-                if let Some(ev) = maybe_event {
+            if let Some(ev) = emit_immediately {
+                let _ = app_clone.emit_to("longshot", "longshot:progress", ev);
+                last_preview_emit = std::time::Instant::now();
+            } else if dirty_preview
+                && last_preview_emit.elapsed() >= std::time::Duration::from_millis(120)
+            {
+                let ev = {
+                    let guard = longshot_arc.lock();
+                    guard
+                        .as_ref()
+                        .filter(|s| s.active)
+                        .map(|s| s.build_progress_event())
+                };
+                if let Some(ev) = ev {
+                    dirty_preview = false;
+                    last_preview_emit = std::time::Instant::now();
                     let _ = app_clone.emit_to("longshot", "longshot:progress", ev);
                 }
             }

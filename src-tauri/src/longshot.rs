@@ -154,10 +154,10 @@ fn build_preview_data_url_zero_clone(body: &[u8], footer: &[u8], w: u32, h: u32)
     let stride = src_w * 4;
     let body_rows = body.len() / stride;
 
-    let mut dst_w = src_w.min(640);
+    let mut dst_w = src_w.min(480);
     let mut dst_h = ((src_h as f64) * (dst_w as f64 / src_w as f64)).round() as usize;
-    dst_h = dst_h.clamp(1, 3200);
-    if dst_h == 3200 && src_h > 0 {
+    dst_h = dst_h.clamp(1, 2800);
+    if dst_h == 2800 && src_h > 0 {
         dst_w = ((src_w as f64) * (dst_h as f64 / src_h as f64))
             .round()
             .max(1.0) as usize;
@@ -195,7 +195,7 @@ fn build_preview_data_url_zero_clone(body: &[u8], footer: &[u8], w: u32, h: u32)
     }
 }
 
-/// Fast coarse difference across 24x32 grid to check whether smooth-scroll animations have settled.
+/// Fast coarse difference across a 24x32 grid to detect any screen motion.
 pub fn frame_quick_mae(a: &[u8], b: &[u8], width: u32, height: u32) -> f32 {
     let w = width as usize;
     let h = height as usize;
@@ -204,7 +204,7 @@ pub fn frame_quick_mae(a: &[u8], b: &[u8], width: u32, height: u32) -> f32 {
         return 255.0;
     }
 
-    let left = ((w as f64) * 0.04) as usize;
+    let left = ((w as f64) * 0.03) as usize;
     let right = w.saturating_sub(20).max(left + 1);
     let col_step = ((right - left) / 32).max(1);
     let row_step = (h / 24).max(1);
@@ -231,11 +231,11 @@ pub fn frame_quick_mae(a: &[u8], b: &[u8], width: u32, height: u32) -> f32 {
 }
 
 fn sampled_columns(w: usize) -> Vec<usize> {
-    let left = ((w as f64) * 0.02) as usize;
+    let left = ((w as f64) * 0.01) as usize;
     let right = w.saturating_sub(20).max(left + 1);
     let span = right - left;
-    let step = (span / 128).max(1);
-    (left..right).step_by(step).take(128).collect()
+    let step = (span / 160).max(1);
+    (left..right).step_by(step).take(160).collect()
 }
 
 fn full_row_mae(
@@ -306,8 +306,6 @@ fn row_energy(frame: &[u8], stride: usize, y: usize, cols: &[usize]) -> f32 {
     (sum as f32) / ((cols.len() - 1) as f32)
 }
 
-/// Identifies columns that actually changed between `prev` and `curr` inside `[scroll_top..scroll_bottom)`
-/// so fixed webpage sidebars and floating corner widgets do not distort overlap scoring.
 fn select_active_columns(
     prev: &[u8],
     curr: &[u8],
@@ -348,8 +346,8 @@ fn select_active_columns(
     }
 }
 
-/// Evaluates texture-weighted MAE across up to `max_samples` evenly spaced rows in `[scroll_top + dy .. scroll_bottom)`.
-/// Also returns median per-row MAE so localized animations/ads do not break valid matches.
+/// Evaluates ink/edge-weighted L1 MAE, median row MAE, and optional Pearson NCC
+/// across evenly spaced rows in `[scroll_top + dy .. scroll_bottom)`.
 fn score_overlap_dy(
     prev: &[u8],
     curr: &[u8],
@@ -358,12 +356,14 @@ fn score_overlap_dy(
     scroll_bottom: usize,
     dy: usize,
     active_cols: &[usize],
-    energies: &[f32],
+    prev_energies: &[f32],
+    curr_energies: &[f32],
     max_samples: usize,
-) -> (f32, f32) {
+    compute_ncc: bool,
+) -> (f32, f32, f32) {
     let ov_start = scroll_top + dy;
     if scroll_bottom <= ov_start + 4 {
-        return (255.0, 255.0);
+        return (255.0, 255.0, 0.0);
     }
     let ov_h = scroll_bottom - ov_start;
     let step = (ov_h / max_samples).max(1);
@@ -372,24 +372,72 @@ fn score_overlap_dy(
     let mut weight_total = 0f32;
     let mut row_vals = Vec::with_capacity(max_samples + 2);
 
+    let mut n = 0f64;
+    let mut sum_a = 0f64;
+    let mut sum_b = 0f64;
+    let mut sum_aa = 0f64;
+    let mut sum_bb = 0f64;
+    let mut sum_ab = 0f64;
+
     let mut y = ov_start;
     while y < scroll_bottom {
-        let m = full_row_mae(prev, curr, stride, y, y - dy, active_cols).0;
-        let w = if energies[y] >= 2.5 { 3.0f32 } else { 0.5f32 };
+        let cy = y - dy;
+        let m = full_row_mae(prev, curr, stride, y, cy, active_cols).0;
+        let has_ink = prev_energies[y] >= 2.0 || curr_energies[cy] >= 2.0;
+        let w = if has_ink { 4.0f32 } else { 0.25f32 };
         weighted_sum += m * w;
         weight_total += w;
         row_vals.push(m);
+
+        if compute_ncc {
+            let col_stride = (active_cols.len() / 48).max(1);
+            let base_a = y * stride;
+            let base_b = cy * stride;
+            for &c in active_cols.iter().step_by(col_stride) {
+                let ia = base_a + c * 4;
+                let ib = base_b + c * 4;
+                let la = (prev[ia] as f64 + prev[ia + 1] as f64 + prev[ia + 2] as f64) / 3.0;
+                let lb = (curr[ib] as f64 + curr[ib + 1] as f64 + curr[ib + 2] as f64) / 3.0;
+                n += 1.0;
+                sum_a += la;
+                sum_b += lb;
+                sum_aa += la * la;
+                sum_bb += lb * lb;
+                sum_ab += la * lb;
+            }
+        }
+
         y += step;
     }
 
     if row_vals.is_empty() || weight_total <= 0.0 {
-        return (255.0, 255.0);
+        return (255.0, 255.0, 0.0);
     }
 
+    let ink_mae = weighted_sum / weight_total;
     let mid = row_vals.len() / 2;
     let (_, med, _) = row_vals
         .select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    (weighted_sum / weight_total, *med)
+
+    let ncc = if !compute_ncc || n < 4.0 {
+        1.0
+    } else {
+        let cov = sum_ab - (sum_a * sum_b) / n;
+        let var_a = (sum_aa - (sum_a * sum_a) / n).max(0.0);
+        let var_b = (sum_bb - (sum_b * sum_b) / n).max(0.0);
+        let denom = (var_a * var_b).sqrt();
+        if denom < 1e-3 {
+            if ink_mae <= 2.0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            (cov / denom) as f32
+        }
+    };
+
+    (ink_mae, *med, ncc)
 }
 
 pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> StitchOutcome {
@@ -403,12 +451,12 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
 
     let cols = sampled_columns(w);
 
-    // 1. Check if any visual content changed at all
+    // 1. Fast check if any visual content changed
     let mut changed_rows = 0usize;
     let step_check = (h / 64).max(1);
     for y in (0..h).step_by(step_check) {
         let (mae, changed_cols) = full_row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols);
-        if mae >= 1.2 || changed_cols >= 2 {
+        if mae >= 1.0 || changed_cols >= 2 {
             changed_rows += 1;
         }
     }
@@ -416,7 +464,7 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         return StitchOutcome::Unchanged;
     }
 
-    // 2. Texture-aware sticky header & footer detection (never locks blank whitespace margins)
+    // 2. Texture-aware sticky header & footer bounds (ignores uniform blank margins)
     let max_sticky_top = h / 3;
     let mut sticky_top = 0usize;
     for y in 0..max_sticky_top {
@@ -453,13 +501,13 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         .max(scroll_top + 24);
     let avail = scroll_bottom - scroll_top;
 
-    let min_overlap = (avail / 8).clamp(24, 80);
+    let min_overlap = (avail / 8).clamp(24, 96);
     let max_dy = avail.saturating_sub(min_overlap);
-    if max_dy < 2 {
+    if max_dy < 1 {
         return StitchOutcome::Unchanged;
     }
 
-    // 3. Active column masking & per-row energy weights
+    // 3. Active column mask & per-row edge energies for both frames
     let active_cols = select_active_columns(
         &session.prev_frame,
         &curr_frame,
@@ -469,16 +517,18 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         &cols,
     );
 
-    let mut energies = vec![0f32; h];
+    let mut prev_energies = vec![0f32; h];
+    let mut curr_energies = vec![0f32; h];
     for y in scroll_top..scroll_bottom {
-        energies[y] = row_energy(&session.prev_frame, stride, y, &active_cols);
+        prev_energies[y] = row_energy(&session.prev_frame, stride, y, &active_cols);
+        curr_energies[y] = row_energy(&curr_frame, stride, y, &active_cols);
     }
 
-    // 4. Stage 1 exhaustive coarse search (step=1 for small shifts <= 40px, step=2 above)
+    // 4. Stage 1 exhaustive coarse search (step=1 for dy <= 48, step=2 above)
     let mut candidates: Vec<(usize, f32)> = Vec::new();
-    let mut dy = 2usize;
+    let mut dy = 1usize;
     while dy <= max_dy {
-        let (wmae, _med) = score_overlap_dy(
+        let (ink_mae, _med, _) = score_overlap_dy(
             &session.prev_frame,
             &curr_frame,
             stride,
@@ -486,11 +536,13 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
             scroll_bottom,
             dy,
             &active_cols,
-            &energies,
+            &prev_energies,
+            &curr_energies,
             24,
+            false,
         );
-        candidates.push((dy, wmae));
-        dy += if dy < 40 { 1 } else { 2 };
+        candidates.push((dy, ink_mae));
+        dy += if dy < 48 { 1 } else { 2 };
     }
 
     if candidates.is_empty() {
@@ -509,16 +561,17 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         }
     }
 
-    // 5. Stage 2 fine refinement (dy +- 2) with dense 48-row verification
+    // 5. Stage 2 fine refinement (dy +- 2) with dense 48-row ink-MAE + Pearson NCC
     let mut best_dy = 0usize;
-    let mut best_wmae = f32::MAX;
-    let mut best_med = f32::MAX;
+    let mut best_ink_mae = f32::MAX;
+    let mut best_med_mae = f32::MAX;
+    let mut best_ncc = 0f32;
 
     for cand_dy in top_dys {
-        let f_start = cand_dy.saturating_sub(2).max(2);
+        let f_start = cand_dy.saturating_sub(2).max(1);
         let f_end = (cand_dy + 2).min(max_dy);
         for d in f_start..=f_end {
-            let (wmae, med) = score_overlap_dy(
+            let (ink_mae, med_mae, ncc) = score_overlap_dy(
                 &session.prev_frame,
                 &curr_frame,
                 stride,
@@ -526,18 +579,21 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
                 scroll_bottom,
                 d,
                 &active_cols,
-                &energies,
+                &prev_energies,
+                &curr_energies,
                 48,
+                true,
             );
-            if wmae < best_wmae {
-                best_wmae = wmae;
-                best_med = med;
+            if ink_mae < best_ink_mae {
+                best_ink_mae = ink_mae;
+                best_med_mae = med_mae;
+                best_ncc = ncc;
                 best_dy = d;
             }
         }
     }
 
-    let (zero_wmae, _) = score_overlap_dy(
+    let (zero_ink_mae, _, _) = score_overlap_dy(
         &session.prev_frame,
         &curr_frame,
         stride,
@@ -545,27 +601,30 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         scroll_bottom,
         0,
         &active_cols,
-        &energies,
+        &prev_energies,
+        &curr_energies,
         48,
+        false,
     );
 
-    let valid_match = best_dy >= 2
-        && (best_wmae <= 12.0 || (best_wmae <= 22.0 && best_wmae < zero_wmae * 0.45))
-        && best_wmae < zero_wmae * 0.78
-        && best_med <= 18.0;
+    let valid_match = best_dy >= 1
+        && (best_ink_mae <= 10.0 || (best_ink_mae <= 22.0 && best_ncc >= 0.85))
+        && best_ink_mae < zero_ink_mae * 0.72
+        && best_med_mae <= 16.0
+        && (best_ncc >= 0.72 || best_ink_mae <= 4.0);
 
     if !valid_match {
         return StitchOutcome::NoOverlap;
     }
 
-    // 6. Bridge scroll_bottom transitions so zero rows are lost at webpage top/bottom
+    // 6. Bridge scroll_bottom transitions + mid-overlap seam compositing
     let trim_rows = session.committed_bottom_in_prev.saturating_sub(scroll_bottom);
     let flush_rows = scroll_bottom.saturating_sub(session.committed_bottom_in_prev);
-    let curr_body_rows = (session.stitched_body.len() / stride)
+    let body_rows_after_bridge = (session.stitched_body.len() / stride)
         .saturating_sub(trim_rows)
         .saturating_add(flush_rows);
     let footer_rows = h - scroll_bottom;
-    if curr_body_rows + best_dy + footer_rows > MAX_LONGSHOT_HEIGHT {
+    if body_rows_after_bridge + best_dy + footer_rows > MAX_LONGSHOT_HEIGHT {
         return StitchOutcome::MaxHeightReached;
     }
 
@@ -585,7 +644,19 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         }
     }
 
-    let append_start = (scroll_bottom - best_dy) * stride;
+    let overlap_avail = avail.saturating_sub(best_dy);
+    let repaint_overlap = (overlap_avail / 3)
+        .min(96)
+        .min(body_rows_after_bridge.saturating_sub(scroll_top));
+    if repaint_overlap > 0 {
+        let new_len = session
+            .stitched_body
+            .len()
+            .saturating_sub(repaint_overlap * stride);
+        session.stitched_body.truncate(new_len);
+    }
+
+    let append_start = (scroll_bottom - best_dy - repaint_overlap) * stride;
     let append_end = scroll_bottom * stride;
     session
         .stitched_body
@@ -601,7 +672,7 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
 pub fn scroll_probe_points(region: &LongshotRegion) -> [(i32, i32); 5] {
     let w = region.width as i32;
     let h = region.height as i32;
-    let min_x = region.abs_x + 12;
+    let min_x = region.abs_x + 16;
     let max_x = (region.abs_x + w - 32).max(min_x);
     let min_y = region.abs_y + 16;
     let max_y = (region.abs_y + h - 16).max(min_y);
@@ -618,91 +689,119 @@ pub fn scroll_probe_points(region: &LongshotRegion) -> [(i32, i32); 5] {
 }
 
 #[cfg(windows)]
-pub fn get_cursor_pos() -> Option<(i32, i32)> {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut pt).is_ok() {
-            Some((pt.x, pt.y))
-        } else {
-            None
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn get_cursor_pos() -> Option<(i32, i32)> {
-    None
+struct WheelTargetEnumCtx {
+    px: i32,
+    py: i32,
+    own_pid: u32,
+    found: Option<windows::Win32::Foundation::HWND>,
 }
 
 #[cfg(windows)]
-pub fn set_cursor_pos(x: i32, y: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
-    unsafe {
-        let _ = SetCursorPos(x, y);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn set_cursor_pos(_x: i32, _y: i32) {}
-
-#[cfg(windows)]
-pub fn send_wheel_down(delta_notches: i32) {
+unsafe extern "system" fn enum_wheel_target_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    use std::ffi::c_void;
     use std::mem::size_of;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    use windows::Win32::Foundation::{BOOL, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
 
-    let wheel_delta = (-120 * delta_notches.max(1)) as u32;
-    unsafe {
-        let input = INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
-                    mouseData: wheel_delta,
-                    dwFlags: MOUSEEVENTF_WHEEL,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+    let ctx = &mut *(lparam.0 as *mut WheelTargetEnumCtx);
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == ctx.own_pid {
+        return BOOL(1);
     }
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || !IsWindowEnabled(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    let pass_through = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+    if (ex_style & pass_through) == pass_through {
+        return BOOL(1);
+    }
+
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked != 0
+    {
+        return BOOL(1);
+    }
+
+    let mut rc = RECT::default();
+    if GetWindowRect(hwnd, &mut rc).is_err() {
+        return BOOL(1);
+    }
+    if ctx.px >= rc.left && ctx.px < rc.right && ctx.py >= rc.top && ctx.py < rc.bottom {
+        ctx.found = Some(hwnd);
+        return BOOL(0);
+    }
+
+    BOOL(1)
 }
 
-#[cfg(not(windows))]
-pub fn send_wheel_down(_delta_notches: i32) {}
-
+/// Sends a wheel scroll directly to the underlying target window beneath our overlays
+/// via `EnumWindows` + `ChildWindowFromPointEx` + `PostMessageW(WM_MOUSEWHEEL)`,
+/// without ever moving or hijacking the user's mouse cursor.
 #[cfg(windows)]
-pub fn send_wheel_to_window_at(x: i32, y: i32, delta_notches: i32) {
+pub fn send_wheel_step_no_cursor(px: i32, py: i32, wheel_delta: i32) {
     use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowThreadProcessId, PostMessageW, WindowFromPoint, WM_MOUSEWHEEL,
+        ChildWindowFromPointEx, EnumWindows, PostMessageW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE,
+        CWP_SKIPTRANSPARENT, WM_MOUSEWHEEL,
     };
 
     unsafe {
-        let hwnd = WindowFromPoint(POINT { x, y });
-        if hwnd.is_invalid() {
+        let mut ctx = WheelTargetEnumCtx {
+            px,
+            py,
+            own_pid: GetCurrentProcessId(),
+            found: None,
+        };
+        let _ = EnumWindows(
+            Some(enum_wheel_target_proc),
+            LPARAM((&mut ctx as *mut WheelTargetEnumCtx) as isize),
+        );
+        let Some(mut target) = ctx.found else {
             return;
+        };
+
+        let flags = CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT;
+        for _ in 0..16 {
+            let mut client_pt = POINT { x: px, y: py };
+            if !ScreenToClient(target, &mut client_pt).as_bool() {
+                break;
+            }
+            let child = ChildWindowFromPointEx(target, client_pt, flags);
+            if child.is_invalid() || child == target {
+                break;
+            }
+            target = child;
         }
-        let mut target_pid: u32 = 0;
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
-        if target_pid == 0 || target_pid == GetCurrentProcessId() {
-            return;
-        }
-        let wheel_delta = (-120 * delta_notches.max(1)) as i16;
-        let wparam = WPARAM(((wheel_delta as u16) as usize) << 16);
-        let lparam = LPARAM((((y as i16) as u16 as isize) << 16) | ((x as i16) as u16 as isize));
-        let _ = PostMessageW(hwnd, WM_MOUSEWHEEL, wparam, lparam);
+
+        let delta = wheel_delta as i16;
+        let wparam = WPARAM(((delta as u16) as usize) << 16);
+        let lparam = LPARAM((((py as i16) as u16 as isize) << 16) | (((px as i16) as u16 as isize) & 0xFFFF));
+        let _ = PostMessageW(target, WM_MOUSEWHEEL, wparam, lparam);
     }
 }
 
 #[cfg(not(windows))]
-pub fn send_wheel_to_window_at(_x: i32, _y: i32, _delta_notches: i32) {}
+pub fn send_wheel_step_no_cursor(_px: i32, _py: i32, _wheel_delta: i32) {}
 
 #[cfg(windows)]
 pub fn capture_region_rgba(abs_x: i32, abs_y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {

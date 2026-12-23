@@ -377,8 +377,8 @@ pub fn open_longshot_window(
         let _ = existing.destroy();
     }
 
-    let logical_w = 640.0f64;
-    let logical_h = 960.0f64;
+    let logical_w = 380.0f64;
+    let logical_h = 640.0f64;
 
     let builder = WebviewWindowBuilder::new(
         app,
@@ -387,7 +387,7 @@ pub fn open_longshot_window(
     )
     .title("Long Screenshot")
     .inner_size(logical_w, logical_h)
-    .min_inner_size(460.0, 520.0)
+    .min_inner_size(340.0, 420.0)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
@@ -412,22 +412,16 @@ pub fn open_longshot_window(
             GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, SetWindowDisplayAffinity, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW,
+            SetWindowDisplayAffinity, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW,
             WINDOW_DISPLAY_AFFINITY,
         };
         let scale = win.scale_factor().unwrap_or(1.0);
         if let Ok(raw) = win.hwnd() {
             let hwnd = HWND((raw.0 as usize) as *mut c_void);
             unsafe {
-                let mut cursor = POINT { x: 0, y: 0 };
-                let got_cursor = GetCursorPos(&mut cursor).is_ok();
-                let anchor_pt = if got_cursor {
-                    cursor
-                } else {
-                    POINT {
-                        x: capture_abs_x + capture_w as i32,
-                        y: capture_abs_y,
-                    }
+                let anchor_pt = POINT {
+                    x: capture_abs_x + (capture_w as i32) / 2,
+                    y: capture_abs_y + (capture_h as i32) / 2,
                 };
 
                 let hmon = MonitorFromPoint(anchor_pt, MONITOR_DEFAULTTONEAREST);
@@ -446,22 +440,26 @@ pub fn open_longshot_window(
                     (0, 0, 1920, 1040)
                 };
 
-                let mon_w = (work_r - work_l).max(400);
-                let mon_h = (work_b - work_t).max(400);
+                let mon_w = (work_r - work_l).max(360);
+                let mon_h = (work_b - work_t).max(420);
                 let phys_w = ((logical_w * scale).round() as i32)
-                    .min(mon_w - 40)
-                    .max(460);
+                    .min(mon_w - 24)
+                    .max(340);
                 let phys_h = ((logical_h * scale).round() as i32)
-                    .min(mon_h - 40)
-                    .max(480);
+                    .min(mon_h - 24)
+                    .max(420);
 
-                let right_x = anchor_pt.x + 16;
+                let right_x = capture_abs_x + capture_w as i32 + 14;
+                let left_x = capture_abs_x - phys_w - 14;
                 let pos_x = if right_x + phys_w <= work_r - 8 {
                     right_x
+                } else if left_x >= work_l + 8 {
+                    left_x
                 } else {
-                    (anchor_pt.x - phys_w - 16).max(work_l + 8)
+                    (work_r - phys_w - 12).max(work_l + 8)
                 };
-                let pos_y = (anchor_pt.y - 24).clamp(work_t + 8, (work_b - phys_h - 8).max(work_t + 8));
+                let pos_y =
+                    capture_abs_y.clamp(work_t + 8, (work_b - phys_h - 8).max(work_t + 8));
 
                 // WDA_EXCLUDEFROMCAPTURE (0x11): never captured by BitBlt during scroll stitching
                 let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));

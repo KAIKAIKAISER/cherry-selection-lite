@@ -129,118 +129,72 @@ export function drawAnnotation(
     }
 
     case 'mosaic': {
-      if (!sourceData || sourceWidth <= 0 || sourceHeight <= 0 || ann.points.length === 0) break
+      if (!sourceData || sourceWidth <= 0 || sourceHeight <= 0) break
+      const rx = ann.width < 0 ? ann.x + ann.width : ann.x
+      const ry = ann.height < 0 ? ann.y + ann.height : ann.y
+      const rw = Math.abs(ann.width)
+      const rh = Math.abs(ann.height)
+      if (rw < 1 || rh < 1) break
+
       const bs = Math.max(4, ann.blockSize)
+      ctx.beginPath()
+      ctx.rect(rx + offsetX, ry + offsetY, rw, rh)
+      ctx.clip()
 
       if (ann.mode === 'blur') {
-        const cell = Math.max(5, Math.round(bs * 0.55))
-        const radius = Math.max(cell, ann.brushRadius)
-        const cellRange = Math.ceil(radius / cell)
-        const maxBx = Math.ceil(sourceWidth / cell)
-        const blurRadius = Math.max(4, Math.round(bs * 0.75))
-        const stride = Math.max(1, Math.round(blurRadius / 2))
-        const visited = new Set<number>()
+        const cell = Math.max(4, Math.round(bs * 0.45))
+        const stride = Math.max(1, Math.round(bs * 0.35))
+        const bxStart = Math.max(0, Math.floor(rx / cell))
+        const bxEnd = Math.min(Math.ceil(sourceWidth / cell) - 1, Math.floor((rx + rw) / cell))
+        const byStart = Math.max(0, Math.floor(ry / cell))
+        const byEnd = Math.min(Math.ceil(sourceHeight / cell) - 1, Math.floor((ry + rh) / cell))
 
-        const stampBlurAt = (px: number, py: number) => {
-          const cbx = Math.floor(px / cell)
-          const cby = Math.floor(py / cell)
-          for (let dy = -cellRange; dy <= cellRange; dy++) {
-            for (let dx = -cellRange; dx <= cellRange; dx++) {
-              const bx = cbx + dx
-              const by = cby + dy
-              if (bx < 0 || by < 0 || bx >= maxBx || by * cell >= sourceHeight) continue
-              const cx = bx * cell + cell / 2
-              const cy = by * cell + cell / 2
-              if (Math.hypot(cx - px, cy - py) > radius) continue
-              const key = by * maxBx + bx
-              if (visited.has(key)) continue
-              visited.add(key)
-
-              let sumR = 0
-              let sumG = 0
-              let sumB = 0
-              for (let oy = -2; oy <= 2; oy++) {
-                const sy = cy + oy * stride
-                for (let ox = -2; ox <= 2; ox++) {
-                  const [r, g, b] = sampleRgb(sourceData, sourceWidth, sourceHeight, cx + ox * stride, sy)
-                  sumR += r
-                  sumG += g
-                  sumB += b
-                }
+        for (let by = byStart; by <= byEnd; by++) {
+          const cy = by * cell + cell / 2
+          for (let bx = bxStart; bx <= bxEnd; bx++) {
+            const cx = bx * cell + cell / 2
+            let sumR = 0
+            let sumG = 0
+            let sumB = 0
+            for (let oy = -2; oy <= 2; oy++) {
+              const sy = cy + oy * stride
+              for (let ox = -2; ox <= 2; ox++) {
+                const [r, g, b] = sampleRgb(sourceData, sourceWidth, sourceHeight, cx + ox * stride, sy)
+                sumR += r
+                sumG += g
+                sumB += b
               }
-              ctx.fillStyle = `rgb(${Math.round(sumR / 25)},${Math.round(sumG / 25)},${Math.round(sumB / 25)})`
-              ctx.fillRect(bx * cell + offsetX, by * cell + offsetY, cell + 0.5, cell + 0.5)
             }
-          }
-        }
-
-        for (let i = 0; i < ann.points.length; i++) {
-          const curr = ann.points[i]
-          if (i === 0) {
-            stampBlurAt(curr.x, curr.y)
-          } else {
-            const prev = ann.points[i - 1]
-            const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y)
-            const steps = Math.max(1, Math.ceil(dist / (cell / 2)))
-            for (let s = 1; s <= steps; s++) {
-              const t = s / steps
-              stampBlurAt(prev.x + (curr.x - prev.x) * t, prev.y + (curr.y - prev.y) * t)
-            }
+            ctx.fillStyle = `rgb(${Math.round(sumR / 25)},${Math.round(sumG / 25)},${Math.round(sumB / 25)})`
+            ctx.fillRect(bx * cell + offsetX, by * cell + offsetY, cell + 0.5, cell + 0.5)
           }
         }
         break
       }
 
-      const radius = Math.max(bs, ann.brushRadius)
-      const blockRange = Math.ceil(radius / bs)
-      const maxBx = Math.ceil(sourceWidth / bs)
-      const visited = new Set<number>()
+      const bxStart = Math.max(0, Math.floor(rx / bs))
+      const bxEnd = Math.min(Math.ceil(sourceWidth / bs) - 1, Math.floor((rx + rw) / bs))
+      const byStart = Math.max(0, Math.floor(ry / bs))
+      const byEnd = Math.min(Math.ceil(sourceHeight / bs) - 1, Math.floor((ry + rh) / bs))
 
-      const stampPixelAt = (px: number, py: number) => {
-        const cbx = Math.floor(px / bs)
-        const cby = Math.floor(py / bs)
-        for (let dy = -blockRange; dy <= blockRange; dy++) {
-          for (let dx = -blockRange; dx <= blockRange; dx++) {
-            const bx = cbx + dx
-            const by = cby + dy
-            if (bx < 0 || by < 0 || bx >= maxBx || by * bs >= sourceHeight) continue
-            const x0 = bx * bs
-            const y0 = by * bs
-            const cx = x0 + bs / 2
-            const cy = y0 + bs / 2
-            if (Math.hypot(cx - px, cy - py) > radius) continue
-            const key = by * maxBx + bx
-            if (visited.has(key)) continue
-            visited.add(key)
-
-            const xMax = x0 + Math.max(0, bs - 1)
-            const yMax = y0 + Math.max(0, bs - 1)
-            const [r0, g0, b0] = sampleRgb(sourceData, sourceWidth, sourceHeight, cx, cy)
-            const [r1, g1, b1] = sampleRgb(sourceData, sourceWidth, sourceHeight, x0, y0)
-            const [r2, g2, b2] = sampleRgb(sourceData, sourceWidth, sourceHeight, xMax, y0)
-            const [r3, g3, b3] = sampleRgb(sourceData, sourceWidth, sourceHeight, x0, yMax)
-            const [r4, g4, b4] = sampleRgb(sourceData, sourceWidth, sourceHeight, xMax, yMax)
-            const r = Math.round((r0 + r1 + r2 + r3 + r4) / 5)
-            const g = Math.round((g0 + g1 + g2 + g3 + g4) / 5)
-            const b = Math.round((b0 + b1 + b2 + b3 + b4) / 5)
-            ctx.fillStyle = `rgb(${r},${g},${b})`
-            ctx.fillRect(x0 + offsetX, y0 + offsetY, bs + 0.5, bs + 0.5)
-          }
-        }
-      }
-
-      for (let i = 0; i < ann.points.length; i++) {
-        const curr = ann.points[i]
-        if (i === 0) {
-          stampPixelAt(curr.x, curr.y)
-        } else {
-          const prev = ann.points[i - 1]
-          const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y)
-          const steps = Math.max(1, Math.ceil(dist / (bs / 2)))
-          for (let s = 1; s <= steps; s++) {
-            const t = s / steps
-            stampPixelAt(prev.x + (curr.x - prev.x) * t, prev.y + (curr.y - prev.y) * t)
-          }
+      for (let by = byStart; by <= byEnd; by++) {
+        const y0 = by * bs
+        const cy = y0 + bs / 2
+        const yMax = y0 + Math.max(0, bs - 1)
+        for (let bx = bxStart; bx <= bxEnd; bx++) {
+          const x0 = bx * bs
+          const cx = x0 + bs / 2
+          const xMax = x0 + Math.max(0, bs - 1)
+          const [r0, g0, b0] = sampleRgb(sourceData, sourceWidth, sourceHeight, cx, cy)
+          const [r1, g1, b1] = sampleRgb(sourceData, sourceWidth, sourceHeight, x0, y0)
+          const [r2, g2, b2] = sampleRgb(sourceData, sourceWidth, sourceHeight, xMax, y0)
+          const [r3, g3, b3] = sampleRgb(sourceData, sourceWidth, sourceHeight, x0, yMax)
+          const [r4, g4, b4] = sampleRgb(sourceData, sourceWidth, sourceHeight, xMax, yMax)
+          const r = Math.round((r0 + r1 + r2 + r3 + r4) / 5)
+          const g = Math.round((g0 + g1 + g2 + g3 + g4) / 5)
+          const b = Math.round((b0 + b1 + b2 + b3 + b4) / 5)
+          ctx.fillStyle = `rgb(${r},${g},${b})`
+          ctx.fillRect(x0 + offsetX, y0 + offsetY, bs + 0.5, bs + 0.5)
         }
       }
       break
@@ -333,7 +287,7 @@ export function drawSelectionGizmo(
   if (ann.type === 'arrow') {
     drawHandle(ann.x1 + offsetX, ann.y1 + offsetY)
     drawHandle(ann.x2 + offsetX, ann.y2 + offsetY)
-  } else if (ann.type === 'rect' || ann.type === 'ellipse') {
+  } else if (ann.type === 'rect' || ann.type === 'ellipse' || ann.type === 'mosaic') {
     const x = (ann.width < 0 ? ann.x + ann.width : ann.x) + offsetX
     const y = (ann.height < 0 ? ann.y + ann.height : ann.y) + offsetY
     const w = Math.abs(ann.width)

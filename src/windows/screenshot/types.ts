@@ -72,9 +72,11 @@ export interface BrushAnnotation {
 export interface MosaicAnnotation {
   id: string
   type: 'mosaic'
-  points: Point[]
+  x: number
+  y: number
+  width: number
+  height: number
   blockSize: number
-  brushRadius: number
   mode?: MosaicMode
 }
 
@@ -153,17 +155,6 @@ export function mosaicBlockForSize(size: StrokeSize): number {
       return 20
     default:
       return 14
-  }
-}
-
-export function mosaicBrushRadiusForSize(size: StrokeSize): number {
-  switch (size) {
-    case 'sm':
-      return 14
-    case 'lg':
-      return 32
-    default:
-      return 22
   }
 }
 

@@ -1,5 +1,4 @@
 import {
-  mosaicBrushRadiusForSize,
   stepRadiusForSize,
   strokeWidthForSize,
   type Annotation,
@@ -63,6 +62,7 @@ export function getAnnotationBounds(ann: Annotation): SelectionRect {
   switch (ann.type) {
     case 'rect':
     case 'ellipse':
+    case 'mosaic':
       return normalizeRect(ann.x, ann.y, ann.width, ann.height)
 
     case 'arrow': {
@@ -79,17 +79,11 @@ export function getAnnotationBounds(ann: Annotation): SelectionRect {
       }
     }
 
-    case 'brush':
-    case 'mosaic': {
+    case 'brush': {
       if (ann.points.length === 0) {
         return { x: 0, y: 0, width: 0, height: 0 }
       }
-      const pad =
-        ann.type === 'mosaic'
-          ? ann.brushRadius
-          : ann.highlighter
-            ? ann.strokeWidth * 1.8
-            : ann.strokeWidth
+      const pad = ann.highlighter ? ann.strokeWidth * 1.8 : ann.strokeWidth
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
@@ -196,15 +190,23 @@ export function hitTestAnnotation(annotations: Annotation[], pt: Point, scale: n
         break
       }
 
-      case 'brush':
       case 'mosaic': {
+        const b = normalizeRect(ann.x, ann.y, ann.width, ann.height)
+        const pad = 4 * scale
+        if (
+          pt.x >= b.x - pad &&
+          pt.x <= b.x + b.width + pad &&
+          pt.y >= b.y - pad &&
+          pt.y <= b.y + b.height + pad
+        ) {
+          return ann
+        }
+        break
+      }
+
+      case 'brush': {
         if (ann.points.length === 0) break
-        const radius =
-          ann.type === 'mosaic'
-            ? ann.brushRadius
-            : ann.highlighter
-              ? ann.strokeWidth * 1.6
-              : ann.strokeWidth / 2
+        const radius = ann.highlighter ? ann.strokeWidth * 1.6 : ann.strokeWidth / 2
         const hitDist = radius + tol
         if (ann.points.length === 1) {
           const p0 = ann.points[0]
@@ -254,7 +256,7 @@ export function hitTestAnnotationHandle(ann: Annotation, pt: Point, scale: numbe
     return null
   }
 
-  if (ann.type === 'rect' || ann.type === 'ellipse') {
+  if (ann.type === 'rect' || ann.type === 'ellipse' || ann.type === 'mosaic') {
     const b = normalizeRect(ann.x, ann.y, ann.width, ann.height)
     const handles: Array<[ResizeHandle, number, number]> = [
       ['nw', b.x, b.y],
@@ -280,6 +282,7 @@ export function translateAnnotation(ann: Annotation, dx: number, dy: number): An
   switch (ann.type) {
     case 'rect':
     case 'ellipse':
+    case 'mosaic':
     case 'text':
     case 'step':
       return { ...ann, x: ann.x + dx, y: ann.y + dy }
@@ -294,7 +297,6 @@ export function translateAnnotation(ann: Annotation, dx: number, dy: number): An
       }
 
     case 'brush':
-    case 'mosaic':
       return {
         ...ann,
         points: ann.points.map((p) => ({ x: p.x + dx, y: p.y + dy }))
@@ -323,7 +325,7 @@ export function resizeAnnotation(
     return ann
   }
 
-  if (ann.type === 'rect' || ann.type === 'ellipse') {
+  if (ann.type === 'rect' || ann.type === 'ellipse' || ann.type === 'mosaic') {
     const MIN_SIZE = 4
     const b = normalizeRect(ann.x, ann.y, ann.width, ann.height)
     let left = b.x
@@ -416,8 +418,7 @@ export function applyStylePatch(ann: Annotation, patch: Partial<ToolStyle>): Ann
       return {
         ...ann,
         mode: patch.mosaicMode !== undefined ? patch.mosaicMode : ann.mode,
-        blockSize: patch.mosaicIntensity !== undefined ? patch.mosaicIntensity : ann.blockSize,
-        brushRadius: patch.size !== undefined ? mosaicBrushRadiusForSize(patch.size) : ann.brushRadius
+        blockSize: patch.mosaicIntensity !== undefined ? patch.mosaicIntensity : ann.blockSize
       }
   }
 }
@@ -430,7 +431,8 @@ export function constrainDrawDraft(
 ): void {
   switch (draft.type) {
     case 'rect':
-    case 'ellipse': {
+    case 'ellipse':
+    case 'mosaic': {
       const dx = currPt.x - startPt.x
       const dy = currPt.y - startPt.y
       if (shiftKey) {

@@ -236,33 +236,35 @@ export const LongshotWindow: FC = () => {
           )}
         </div>
 
-        {/* Unified Action Toolbar */}
-        <div className="flex min-h-[50px] shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3 py-2 text-[#2c313a]">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={submitting || !progress || isMaxHeight}
-              onClick={handleToggleAutoScroll}
-              className={`inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border px-3 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                isAutoScrolling
-                  ? 'border-[#059669] bg-[#059669]/12 text-[#059669] hover:bg-[#059669]/18'
-                  : 'border-zinc-300 bg-white text-[#2c313a] hover:bg-[#f0f2f5] hover:text-[#111827]'
-              }`}
-            >
-              {isAutoScrolling ? <Pause size={16} strokeWidth={1.9} /> : <Play size={16} strokeWidth={1.9} />}
-              <span>{primaryBtnLabel}</span>
-            </button>
+        {/* Unified Compact Action Toolbar */}
+        <div className="flex shrink-0 flex-col gap-1.5 border-t border-zinc-200 bg-white px-3 py-2 text-[#2c313a]">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={submitting || !progress || isMaxHeight}
+                onClick={handleToggleAutoScroll}
+                className={`inline-flex h-[32px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                  isAutoScrolling
+                    ? 'border-[#059669] bg-[#059669]/12 text-[#059669] hover:bg-[#059669]/18'
+                    : 'border-zinc-300 bg-white text-[#2c313a] hover:bg-[#f0f2f5] hover:text-[#111827]'
+                }`}
+              >
+                {isAutoScrolling ? <Pause size={15} strokeWidth={1.9} /> : <Play size={15} strokeWidth={1.9} />}
+                <span>{primaryBtnLabel}</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={submitting || !progress}
-              onClick={handleReset}
-              title={t('longshot.reset')}
-              className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-zinc-300 bg-white px-3 text-sm font-medium whitespace-nowrap text-[#2c313a] transition-colors hover:bg-[#f0f2f5] hover:text-[#111827] disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <RotateCcw size={16} strokeWidth={1.9} />
-              <span>{t('longshot.reset')}</span>
-            </button>
+              <button
+                type="button"
+                disabled={submitting || !progress}
+                onClick={handleReset}
+                title={t('longshot.reset')}
+                className="inline-flex h-[32px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-zinc-300 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-[#2c313a] transition-colors hover:bg-[#f0f2f5] hover:text-[#111827] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <RotateCcw size={15} strokeWidth={1.9} />
+                <span>{t('longshot.reset')}</span>
+              </button>
+            </div>
 
             {hasOverlapWarn && (
               <button
@@ -270,62 +272,64 @@ export const LongshotWindow: FC = () => {
                 disabled={submitting || !progress || isMaxHeight}
                 onClick={handleManualCapture}
                 title={t('longshot.manualCapture')}
-                className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-amber-300 bg-amber-50 px-3 text-sm font-medium whitespace-nowrap text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex h-[32px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-amber-300 bg-amber-50 px-2.5 text-xs font-medium whitespace-nowrap text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                <Camera size={16} strokeWidth={1.9} />
+                <Camera size={15} strokeWidth={1.9} />
                 <span>{t('longshot.manualCapture')}</span>
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
-            {BUILTIN_VISION_ACTIONS.map((item) => {
-              const label = t(item.labelKey)
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={submitting || !progress}
-                  title={label}
-                  onClick={() => handleVisionAction(item.id, label, item.icon)}
-                  className={iconBtnClass}
-                >
-                  <SelectionActionIcon name={item.icon} size={20} strokeWidth={1.85} />
-                </button>
-              )
-            })}
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-0.5">
+              {BUILTIN_VISION_ACTIONS.map((item) => {
+                const label = t(item.labelKey)
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={submitting || !progress}
+                    title={label}
+                    onClick={() => handleVisionAction(item.id, label, item.icon)}
+                    className={iconBtnClass}
+                  >
+                    <SelectionActionIcon name={item.icon} size={20} strokeWidth={1.85} />
+                  </button>
+                )
+              })}
+            </div>
 
-            <div className="mx-1 h-[20px] w-px bg-[#e4e7ed]" />
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                disabled={submitting || !progress}
+                onClick={handleSave}
+                title={t('screenshot.save')}
+                className={iconBtnClass}
+              >
+                <QqSaveIcon size={20} />
+              </button>
 
-            <button
-              type="button"
-              disabled={submitting || !progress}
-              onClick={handleSave}
-              title={t('screenshot.save')}
-              className={iconBtnClass}
-            >
-              <QqSaveIcon size={20} />
-            </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleCancel}
+                title={t('screenshot.cancel')}
+                className={iconBtnClass}
+              >
+                <QqCloseIcon size={20} />
+              </button>
 
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={handleCancel}
-              title={t('screenshot.cancel')}
-              className={iconBtnClass}
-            >
-              <QqCloseIcon size={20} />
-            </button>
-
-            <button
-              type="button"
-              disabled={submitting || !progress}
-              onClick={handleCopyDone}
-              title={t('screenshot.done')}
-              className={iconBtnClass}
-            >
-              <QqCheckIcon size={20} />
-            </button>
+              <button
+                type="button"
+                disabled={submitting || !progress}
+                onClick={handleCopyDone}
+                title={t('screenshot.done')}
+                className={iconBtnClass}
+              >
+                <QqCheckIcon size={20} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
