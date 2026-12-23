@@ -14,7 +14,7 @@ use crate::selection::{
 };
 use crate::tray::update_tray_labels;
 use crate::windows_mgr::{
-    ensure_action_window, open_longshot_window, open_or_focus_main_window,
+    close_longshot_border, ensure_action_window, open_longshot_window, open_or_focus_main_window,
     prepare_screenshot_overlay, reveal_screenshot_overlay, trim_process_memory,
 };
 use arboard::{Clipboard, ImageData};
@@ -651,6 +651,7 @@ pub async fn start_long_screenshot(
     hide_and_schedule_screenshot_cleanup(&app, &state);
 
     // Stop any previous longshot session
+    close_longshot_border();
     if let Some(prev) = state.longshot.lock().as_mut() {
         prev.active = false;
     }
@@ -795,7 +796,106 @@ pub async fn set_longshot_capturing(
 }
 
 #[tauri::command]
+pub async fn manual_capture_longshot_frame(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (abs_x, abs_y, cw, ch) = {
+        let guard = state.longshot.lock();
+        let sess = guard
+            .as_ref()
+            .filter(|s| s.active)
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        (
+            sess.region.abs_x,
+            sess.region.abs_y,
+            sess.region.width,
+            sess.region.height,
+        )
+    };
+
+    let curr_frame = tokio::task::spawn_blocking(move || {
+        longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
+    })
+    .await
+    .map_err(|e| format!("Longshot capture worker error: {e}"))??;
+
+    let ev = {
+        let mut guard = state.longshot.lock();
+        let sess = guard
+            .as_mut()
+            .filter(|s| s.active)
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+
+        match stitch_frame(sess, curr_frame.clone()) {
+            StitchOutcome::Stitched => {
+                sess.overlap_warning = false;
+            }
+            StitchOutcome::NoOverlap => match sess.force_append_frame(curr_frame) {
+                StitchOutcome::MaxHeightReached => {
+                    sess.capturing = false;
+                    sess.max_height_reached = true;
+                    sess.overlap_warning = false;
+                }
+                _ => {
+                    sess.overlap_warning = false;
+                }
+            },
+            StitchOutcome::MaxHeightReached => {
+                sess.capturing = false;
+                sess.max_height_reached = true;
+                sess.overlap_warning = false;
+            }
+            StitchOutcome::Unchanged => {}
+        }
+
+        sess.build_progress_event()
+    };
+
+    let _ = app.emit_to("longshot", "longshot:progress", ev);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_longshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (abs_x, abs_y, cw, ch) = {
+        let guard = state.longshot.lock();
+        let sess = guard
+            .as_ref()
+            .filter(|s| s.active)
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        (
+            sess.region.abs_x,
+            sess.region.abs_y,
+            sess.region.width,
+            sess.region.height,
+        )
+    };
+
+    let frame = tokio::task::spawn_blocking(move || {
+        longshot::capture_region_rgba(abs_x, abs_y, cw, ch)
+    })
+    .await
+    .map_err(|e| format!("Longshot reset capture worker error: {e}"))??;
+
+    let ev = {
+        let mut guard = state.longshot.lock();
+        let sess = guard
+            .as_mut()
+            .filter(|s| s.active)
+            .ok_or_else(|| "No active long screenshot session".to_string())?;
+        sess.reset_initial_frame(frame);
+        sess.capturing = false;
+        sess.build_progress_event()
+    };
+
+    let _ = app.emit_to("longshot", "longshot:progress", ev);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn cancel_longshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    close_longshot_border();
     if let Some(mut sess) = state.longshot.lock().take() {
         sess.active = false;
     }
@@ -808,6 +908,7 @@ pub async fn cancel_longshot(app: AppHandle, state: State<'_, AppState>) -> Resu
 
 #[tauri::command]
 pub async fn copy_longshot(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    close_longshot_border();
     let (rgba, w, h) = {
         let mut sess = state
             .longshot
@@ -840,6 +941,7 @@ pub async fn save_longshot_file(
     state: State<'_, AppState>,
     suggested_name: String,
 ) -> Result<Option<String>, String> {
+    close_longshot_border();
     let (rgba, w, h) = {
         let mut sess = state
             .longshot
@@ -916,6 +1018,7 @@ pub async fn submit_longshot_action(
     state: State<'_, AppState>,
     request: LongshotActionRequest,
 ) -> Result<(), String> {
+    close_longshot_border();
     let (rgba, w, h) = {
         let mut sess = state
             .longshot

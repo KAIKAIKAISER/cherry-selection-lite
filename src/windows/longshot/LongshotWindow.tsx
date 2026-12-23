@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { Check, Download, Pause, Play, X } from 'lucide-react'
+import { Camera, Check, Download, Pause, Play, RotateCcw, X } from 'lucide-react'
 import type { FC } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SelectionActionIcon } from '@/components/SelectionActionIcon'
@@ -63,6 +63,17 @@ export const LongshotWindow: FC = () => {
   const handleToggleCapturing = useCallback(() => {
     if (!progress || submitting) return
     void invoke('set_longshot_capturing', { capturing: !progress.capturing })
+  }, [progress, submitting])
+
+  const handleManualCapture = useCallback(() => {
+    if (!progress || submitting || progress.maxHeightReached) return
+    void invoke('manual_capture_longshot_frame')
+  }, [progress, submitting])
+
+  const handleReset = useCallback(() => {
+    if (!progress || submitting) return
+    lastFrameCountRef.current = 0
+    void invoke('reset_longshot')
   }, [progress, submitting])
 
   const handleVisionAction = useCallback(
@@ -226,20 +237,44 @@ export const LongshotWindow: FC = () => {
         </div>
 
         {/* White Background & Black Icons Toolbar */}
-        <div className="flex h-13 shrink-0 items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3.5 text-black">
-          <button
-            type="button"
-            disabled={submitting || !progress || isMaxHeight}
-            onClick={handleToggleCapturing}
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-3.5 text-xs font-semibold whitespace-nowrap text-black transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-              isCapturing
-                ? 'border-zinc-500 bg-zinc-100 hover:bg-zinc-200'
-                : 'border-zinc-800 bg-white hover:bg-zinc-100'
-            }`}
-          >
-            {isCapturing ? <Pause size={14} className="text-black" /> : <Play size={14} className="text-black" />}
-            <span>{primaryBtnLabel}</span>
-          </button>
+        <div className="flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3 py-2 text-black">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={submitting || !progress || isMaxHeight}
+              onClick={handleToggleCapturing}
+              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-semibold whitespace-nowrap text-black transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                isCapturing
+                  ? 'border-zinc-500 bg-zinc-100 hover:bg-zinc-200'
+                  : 'border-zinc-800 bg-white hover:bg-zinc-100'
+              }`}
+            >
+              {isCapturing ? <Pause size={14} className="text-black" /> : <Play size={14} className="text-black" />}
+              <span>{primaryBtnLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={submitting || !progress || isMaxHeight}
+              onClick={handleManualCapture}
+              title={t('longshot.manualCapture')}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-black transition-colors hover:border-zinc-500 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Camera size={13} className="text-black" />
+              <span>{t('longshot.manualCapture')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={submitting || !progress}
+              onClick={handleReset}
+              title={t('longshot.reset')}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-black transition-colors hover:border-zinc-500 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <RotateCcw size={13} className="text-black" />
+              <span>{t('longshot.reset')}</span>
+            </button>
+          </div>
 
           <div className="flex items-center gap-1.5">
             {BUILTIN_VISION_ACTIONS.map((item) => {

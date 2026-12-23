@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tauri::image::Image;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -6,6 +8,10 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 const WEBVIEW_LOW_MEM_ARGS: &str = "--disable-gpu --renderer-process-limit=1 --disable-background-networking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate";
 
 static CACHED_ICON: OnceLock<Option<Image<'static>>> = OnceLock::new();
+#[cfg(windows)]
+static LONGSHOT_BORDER_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
+static LONGSHOT_BORDER_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub fn app_icon() -> Option<Image<'static>> {
     CACHED_ICON
@@ -217,13 +223,155 @@ pub fn reveal_screenshot_overlay(
     Ok(())
 }
 
+#[cfg(windows)]
+unsafe extern "system" fn longshot_border_wnd_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::{COLORREF, LRESULT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HGDIOBJ, PAINTSTRUCT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetClientRect, WM_ERASEBKGND, WM_PAINT,
+    };
+
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            // #1a9cff (QQ azure blue) in Win32 COLORREF (0x00BBGGRR)
+            let brush = CreateSolidBrush(COLORREF(0x00FF_9C1A));
+            if !brush.is_invalid() {
+                let _ = FillRect(hdc, &rc, brush);
+                let _ = DeleteObject(HGDIOBJ(brush.0));
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(windows)]
+pub fn close_longshot_border() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    LONGSHOT_BORDER_GEN.fetch_add(1, Ordering::SeqCst);
+    let tid = LONGSHOT_BORDER_THREAD_ID.swap(0, Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn show_longshot_border(abs_x: i32, abs_y: i32, width: u32, height: u32) {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HINSTANCE, HWND};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, RegisterClassW,
+        SetWindowDisplayAffinity, TranslateMessage, MSG, WINDOW_DISPLAY_AFFINITY, WNDCLASSW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    };
+
+    close_longshot_border();
+    let my_gen = LONGSHOT_BORDER_GEN.load(Ordering::SeqCst);
+
+    std::thread::spawn(move || unsafe {
+        if LONGSHOT_BORDER_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+
+        let class_name = w!("CherryLongshotBorder");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(longshot_border_wnd_proc),
+            hInstance: HINSTANCE::default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        let style = WS_POPUP | WS_VISIBLE;
+        let w = width as i32;
+        let h = height as i32;
+
+        // 4 thin 2px border strips placed 2px outside the capture region
+        let specs = [
+            (abs_x - 2, abs_y - 2, w + 4, 2), // top
+            (abs_x - 2, abs_y + h, w + 4, 2), // bottom
+            (abs_x - 2, abs_y, 2, h),         // left
+            (abs_x + w, abs_y, 2, h),         // right
+        ];
+
+        let mut hwnds: Vec<HWND> = Vec::with_capacity(4);
+        for (x, y, bw, bh) in specs {
+            if let Ok(hwnd) = CreateWindowExW(
+                ex_style,
+                class_name,
+                w!(""),
+                style,
+                x,
+                y,
+                bw,
+                bh,
+                None,
+                None,
+                None,
+                None,
+            ) {
+                let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x0000_0011));
+                hwnds.push(hwnd);
+            }
+        }
+
+        let tid = GetCurrentThreadId();
+        if LONGSHOT_BORDER_GEN.load(Ordering::SeqCst) == my_gen {
+            LONGSHOT_BORDER_THREAD_ID.store(tid, Ordering::SeqCst);
+            // Re-check after storing tid in case close_longshot_border ran concurrently
+            if LONGSHOT_BORDER_GEN.load(Ordering::SeqCst) == my_gen {
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let _ = LONGSHOT_BORDER_THREAD_ID.compare_exchange(
+                tid,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
+
+        for hwnd in hwnds {
+            let _ = DestroyWindow(hwnd);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn close_longshot_border() {}
+
+#[cfg(not(windows))]
+pub fn show_longshot_border(_abs_x: i32, _abs_y: i32, _width: u32, _height: u32) {}
+
 /// Opens the enlarged floating live-preview Long Screenshot window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
 pub fn open_longshot_window(
     app: &AppHandle,
     capture_abs_x: i32,
     capture_abs_y: i32,
     capture_w: u32,
-    _capture_h: u32,
+    capture_h: u32,
 ) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("longshot") {
         let _ = existing.destroy();
@@ -327,6 +475,7 @@ pub fn open_longshot_window(
         let _ = win.show();
     }
 
+    show_longshot_border(capture_abs_x, capture_abs_y, capture_w, capture_h);
     let _ = win.show();
     let _ = win.set_focus();
     Ok(win)

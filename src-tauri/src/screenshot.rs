@@ -90,13 +90,113 @@ fn intersect_to_capture_rect(
 }
 
 #[cfg(windows)]
+fn near_same_rect(a: &WindowRect, b: &WindowRect, tol: u32) -> bool {
+    let ar = a.x + a.width;
+    let ab = a.y + a.height;
+    let br = b.x + b.width;
+    let bb = b.y + b.height;
+    a.x.abs_diff(b.x) <= tol
+        && a.y.abs_diff(b.y) <= tol
+        && ar.abs_diff(br) <= tol
+        && ab.abs_diff(bb) <= tol
+}
+
+#[cfg(windows)]
 struct EnumCtx {
     cap_x: i32,
     cap_y: i32,
     cap_w: u32,
     cap_h: u32,
     own_pid: u32,
+    top_level_count: usize,
     rects: Vec<WindowRect>,
+}
+
+#[cfg(windows)]
+struct ChildEnumCtx {
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: u32,
+    cap_h: u32,
+    parent_rect: WindowRect,
+    children: Vec<WindowRect>,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_child_windows_proc(
+    child: windows::Win32::Foundation::HWND,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    use windows::Win32::Foundation::{BOOL, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+
+    let child_ctx = &mut *(lparam.0 as *mut ChildEnumCtx);
+    if child_ctx.children.len() >= 40 {
+        return BOOL(0);
+    }
+
+    if !IsWindowVisible(child).as_bool() {
+        return BOOL(1);
+    }
+
+    let mut r = RECT::default();
+    if GetWindowRect(child, &mut r).is_err() {
+        return BOOL(1);
+    }
+
+    let Some(cr) = intersect_to_capture_rect(
+        r.left,
+        r.top,
+        r.right,
+        r.bottom,
+        child_ctx.cap_x,
+        child_ctx.cap_y,
+        child_ctx.cap_w,
+        child_ctx.cap_h,
+    ) else {
+        return BOOL(1);
+    };
+
+    // Clip child rect to parent's capture bounds so children cannot escape the parent frame
+    let pl = child_ctx.parent_rect.x;
+    let pt = child_ctx.parent_rect.y;
+    let pr = pl + child_ctx.parent_rect.width;
+    let pb = pt + child_ctx.parent_rect.height;
+
+    let il = cr.x.max(pl);
+    let it = cr.y.max(pt);
+    let ir = (cr.x + cr.width).min(pr);
+    let ib = (cr.y + cr.height).min(pb);
+    if ir <= il || ib <= it {
+        return BOOL(1);
+    }
+
+    let w = ir - il;
+    let h = ib - it;
+    if w < 24 || h < 24 {
+        return BOOL(1);
+    }
+
+    let wr = WindowRect {
+        x: il,
+        y: it,
+        width: w,
+        height: h,
+    };
+
+    if near_same_rect(&wr, &child_ctx.parent_rect, 3) {
+        return BOOL(1);
+    }
+    if child_ctx
+        .children
+        .iter()
+        .any(|existing| near_same_rect(&wr, existing, 3))
+    {
+        return BOOL(1);
+    }
+
+    child_ctx.children.push(wr);
+    BOOL(1)
 }
 
 #[cfg(windows)]
@@ -106,20 +206,23 @@ unsafe extern "system" fn enum_windows_proc(
 ) -> windows::Win32::Foundation::BOOL {
     use std::ffi::c_void;
     use std::mem::size_of;
-    use windows::Win32::Foundation::{BOOL, RECT};
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+        EnumChildWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
     };
+
+    let ctx = &mut *(lparam.0 as *mut EnumCtx);
+    if ctx.top_level_count >= 32 || ctx.rects.len() >= 260 {
+        return BOOL(0);
+    }
 
     if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
         return BOOL(1);
     }
-
-    let ctx = &mut *(lparam.0 as *mut EnumCtx);
 
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -168,7 +271,7 @@ unsafe extern "system" fn enum_windows_proc(
         return BOOL(1);
     }
 
-    if let Some(wr) = intersect_to_capture_rect(
+    if let Some(parent_rect) = intersect_to_capture_rect(
         rect.left,
         rect.top,
         rect.right,
@@ -178,7 +281,31 @@ unsafe extern "system" fn enum_windows_proc(
         ctx.cap_w,
         ctx.cap_h,
     ) {
-        ctx.rects.push(wr);
+        ctx.top_level_count += 1;
+
+        let mut child_ctx = ChildEnumCtx {
+            cap_x: ctx.cap_x,
+            cap_y: ctx.cap_y,
+            cap_w: ctx.cap_w,
+            cap_h: ctx.cap_h,
+            parent_rect: parent_rect.clone(),
+            children: Vec::new(),
+        };
+        let child_ptr = &mut child_ctx as *mut ChildEnumCtx as isize;
+        let _ = EnumChildWindows(hwnd, Some(enum_child_windows_proc), LPARAM(child_ptr));
+
+        // Sort children by area ascending so inner panes hit before outer containers
+        child_ctx
+            .children
+            .sort_by_key(|r| (r.width as u64) * (r.height as u64));
+
+        let remaining_for_children = 260usize.saturating_sub(ctx.rects.len()).saturating_sub(1);
+        ctx.rects
+            .extend(child_ctx.children.into_iter().take(remaining_for_children));
+
+        if ctx.rects.len() < 260 {
+            ctx.rects.push(parent_rect);
+        }
     }
 
     BOOL(1)
@@ -225,6 +352,7 @@ fn collect_window_rects(cap_x: i32, cap_y: i32, cap_w: u32, cap_h: u32) -> Vec<W
         cap_w,
         cap_h,
         own_pid: std::process::id(),
+        top_level_count: 0,
         rects: Vec::new(),
     };
 

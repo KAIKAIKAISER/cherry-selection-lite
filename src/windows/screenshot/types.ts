@@ -16,9 +16,15 @@ export type DrawTool = 'rect' | 'ellipse' | 'arrow' | 'brush' | 'mosaic' | 'text
 
 export type StrokeSize = 'sm' | 'md' | 'lg'
 
+export type MosaicMode = 'pixel' | 'blur'
+
 export interface ToolStyle {
   color: string
   size: StrokeSize
+  fontSize: number // 12 | 14 | 16 | 18 | 20 | 24 | 28 | 36 (default 18)
+  mosaicMode: MosaicMode // 'pixel' | 'blur'
+  mosaicIntensity: number // 6..24 (default 12)
+  brushHighlighter: boolean // false = normal brush, true = translucent highlighter
 }
 
 export interface RectAnnotation {
@@ -60,6 +66,7 @@ export interface BrushAnnotation {
   points: Point[]
   color: string
   strokeWidth: number
+  highlighter?: boolean
 }
 
 export interface MosaicAnnotation {
@@ -68,6 +75,7 @@ export interface MosaicAnnotation {
   points: Point[]
   blockSize: number
   brushRadius: number
+  mode?: MosaicMode
 }
 
 export interface TextAnnotation {
@@ -99,7 +107,21 @@ export type Annotation =
   | TextAnnotation
   | StepAnnotation
 
-export const QQ_PALETTE = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#ffffff', '#18181b'] as const
+export const QQ_FONT_SIZES = [12, 14, 16, 18, 20, 24, 28, 36] as const
+
+export const QQ_PALETTE = [
+  '#e53935',
+  '#ff8f00',
+  '#fdd835',
+  '#07c160',
+  '#00bcd4',
+  '#1a9cff',
+  '#9c27b0',
+  '#ff4081',
+  '#1f2329',
+  '#8c939d',
+  '#ffffff'
+] as const
 
 export function strokeWidthForSize(size: StrokeSize): number {
   switch (size) {

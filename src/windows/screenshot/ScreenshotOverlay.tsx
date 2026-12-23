@@ -5,7 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConfig } from '@/hooks/useConfig'
 import { createTranslator } from '@/i18n'
 import type { ScreenshotPreviewPayload, WindowRect } from '@/types/config'
-import { drawAnnotation, exportAnnotatedPngBase64 } from './canvasRenderer'
+import {
+  type AnnotationHandle,
+  applyStylePatch,
+  constrainDrawDraft,
+  hitTestAnnotation,
+  hitTestAnnotationHandle,
+  resizeAnnotation,
+  translateAnnotation,
+} from './annotationHitTest'
+import { drawAnnotation, drawSelectionGizmo, exportAnnotatedPngBase64 } from './canvasRenderer'
 import { MagnifierHud, type MagnifierHudHandle } from './MagnifierHud'
 import { ScreenshotToolbar } from './ScreenshotToolbar'
 import type {
@@ -18,8 +27,6 @@ import type {
   ToolStyle,
 } from './types'
 import {
-  fontSizeForSize,
-  mosaicBlockForSize,
   mosaicBrushRadiusForSize,
   QQ_PALETTE,
   stepRadiusForSize,
@@ -31,10 +38,28 @@ type InteractionMode =
   | { kind: 'selecting'; startCss: Point; hoveredWindow: WindowRect | null; moved: boolean }
   | { kind: 'moving'; startCss: Point; originRect: SelectionRect }
   | { kind: 'resizing'; handle: ResizeHandle; startCss: Point; originRect: SelectionRect }
-  | { kind: 'drawing'; tool: Exclude<DrawTool, 'text' | 'step'>; draft: Annotation }
+  | { kind: 'drawing'; tool: Exclude<DrawTool, 'text' | 'step'>; startPhys: Point; draft: Annotation }
+  | {
+      kind: 'moving-ann'
+      annId: string
+      startPhys: Point
+      originAnn: Annotation
+      originAnnotations: Annotation[]
+      moved: boolean
+    }
+  | {
+      kind: 'resizing-ann'
+      annId: string
+      handle: AnnotationHandle
+      startPhys: Point
+      originAnn: Annotation
+      originAnnotations: Annotation[]
+      moved: boolean
+    }
 
 interface TextDraft {
   id: string
+  editingId?: string
   physX: number
   physY: number
   cssX: number
@@ -44,16 +69,45 @@ interface TextDraft {
   fontSize: number
 }
 
+const DEFAULT_TOOL_STYLE: ToolStyle = {
+  color: QQ_PALETTE[0],
+  size: 'md',
+  fontSize: 18,
+  mosaicMode: 'pixel',
+  mosaicIntensity: 12,
+  brushHighlighter: false,
+}
+
 const HANDLES: Array<{ id: ResizeHandle; cursor: string; posClass: string }> = [
-  { id: 'nw', cursor: 'nwse-resize', posClass: '-top-[3.5px] -left-[3.5px]' },
-  { id: 'n', cursor: 'ns-resize', posClass: '-top-[3.5px] left-1/2 -translate-x-1/2' },
-  { id: 'ne', cursor: 'nesw-resize', posClass: '-top-[3.5px] -right-[3.5px]' },
-  { id: 'e', cursor: 'ew-resize', posClass: 'top-1/2 -right-[3.5px] -translate-y-1/2' },
-  { id: 'se', cursor: 'nwse-resize', posClass: '-right-[3.5px] -bottom-[3.5px]' },
-  { id: 's', cursor: 'ns-resize', posClass: '-bottom-[3.5px] left-1/2 -translate-x-1/2' },
-  { id: 'sw', cursor: 'nesw-resize', posClass: '-bottom-[3.5px] -left-[3.5px]' },
-  { id: 'w', cursor: 'ew-resize', posClass: 'top-1/2 -left-[3.5px] -translate-y-1/2' },
+  { id: 'nw', cursor: 'nwse-resize', posClass: '-top-[3px] -left-[3px]' },
+  { id: 'n', cursor: 'ns-resize', posClass: '-top-[3px] left-1/2 -translate-x-1/2' },
+  { id: 'ne', cursor: 'nesw-resize', posClass: '-top-[3px] -right-[3px]' },
+  { id: 'e', cursor: 'ew-resize', posClass: 'top-1/2 -right-[3px] -translate-y-1/2' },
+  { id: 'se', cursor: 'nwse-resize', posClass: '-right-[3px] -bottom-[3px]' },
+  { id: 's', cursor: 'ns-resize', posClass: '-bottom-[3px] left-1/2 -translate-x-1/2' },
+  { id: 'sw', cursor: 'nesw-resize', posClass: '-bottom-[3px] -left-[3px]' },
+  { id: 'w', cursor: 'ew-resize', posClass: 'top-1/2 -left-[3px] -translate-y-1/2' },
 ]
+
+function cursorForAnnHandle(handle: AnnotationHandle): string {
+  switch (handle) {
+    case 'nw':
+    case 'se':
+      return 'nwse-resize'
+    case 'ne':
+    case 'sw':
+      return 'nesw-resize'
+    case 'n':
+    case 's':
+      return 'ns-resize'
+    case 'e':
+    case 'w':
+      return 'ew-resize'
+    case 'start':
+    case 'end':
+      return 'pointer'
+  }
+}
 
 function normalizeRect(start: Point, end: Point): SelectionRect {
   return {
@@ -115,13 +169,19 @@ function toHex(v: number): string {
   return v.toString(16).padStart(2, '0').toUpperCase()
 }
 
-function hitTestWindows(windows: WindowRect[], physX: number, physY: number): WindowRect | null {
+function hitTestWindowsAll(windows: WindowRect[], physX: number, physY: number): WindowRect[] {
+  const hits: WindowRect[] = []
   for (const wr of windows) {
     if (physX >= wr.x && physX <= wr.x + wr.width && physY >= wr.y && physY <= wr.y + wr.height) {
-      return wr
+      hits.push(wr)
     }
   }
-  return null
+  return hits
+}
+
+function sameWindowRect(a: WindowRect | null, b: WindowRect | null): boolean {
+  if (!a || !b) return a === b
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
 function setBox(el: HTMLDivElement | null, left: number, top: number, width: number, height: number) {
@@ -148,11 +208,16 @@ export const ScreenshotOverlay: FC = () => {
   const [rect, setRect] = useState<SelectionRect | null>(null)
   const [isSelectionLocked, setIsSelectionLocked] = useState(false)
   const [isInteracting, setIsInteracting] = useState(false)
+  const [toolbarVisible, setToolbarVisible] = useState(true)
 
   const [activeTool, setActiveTool] = useState<DrawTool | null>(null)
-  const [toolStyle, setToolStyle] = useState<ToolStyle>({ color: QQ_PALETTE[0], size: 'md' })
+  const [toolStyle, setToolStyle] = useState<ToolStyle>(DEFAULT_TOOL_STYLE)
   const [annotations, setAnnotations] = useState<Annotation[]>([])
+  const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null)
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false })
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
+  const [hoverCursorCss, setHoverCursorCss] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
@@ -165,15 +230,26 @@ export const ScreenshotOverlay: FC = () => {
   const lockedRef = useRef(false)
   lockedRef.current = isSelectionLocked
   const hoveredWinRef = useRef<WindowRect | null>(null)
+  const tabIndexRef = useRef<number>(0)
+  const primaryHitRef = useRef<WindowRect | null>(null)
   const cursorCssRef = useRef<Point>({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
+  const shiftPressedRef = useRef(false)
   const interactionRef = useRef<InteractionMode>({ kind: 'idle' })
   const annotationsRef = useRef<Annotation[]>([])
   annotationsRef.current = annotations
-  const redoStackRef = useRef<Annotation[]>([])
+  const selectedAnnIdRef = useRef<string | null>(null)
+  selectedAnnIdRef.current = selectedAnnId
+  const activeToolRef = useRef<DrawTool | null>(null)
+  activeToolRef.current = activeTool
+  const editingTextIdRef = useRef<string | undefined>(undefined)
+  editingTextIdRef.current = textDraft?.editingId
+
+  const historyRef = useRef<Annotation[][]>([])
+  const redoHistoryRef = useRef<Annotation[][]>([])
   const activeCaptureIdRef = useRef<number>(0)
   const committedTextOnSubmitRef = useRef(false)
   const rafIdRef = useRef<number | null>(null)
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
+  const pendingMoveRef = useRef<{ x: number; y: number; shiftKey: boolean } | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
   // Direct DOM refs
@@ -190,6 +266,26 @@ export const ScreenshotOverlay: FC = () => {
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null)
   const magnifierRef = useRef<MagnifierHudHandle>(null)
   const textAreaRef = useRef<HTMLTextAreaElement>(null)
+
+  const syncHistoryFlags = useCallback(() => {
+    setHistoryMeta({
+      canUndo: historyRef.current.length > 0,
+      canRedo: redoHistoryRef.current.length > 0,
+    })
+  }, [])
+
+  const commitAnnotations = useCallback(
+    (next: Annotation[], recordHistory = true) => {
+      if (recordHistory) {
+        historyRef.current = [...historyRef.current.slice(-49), annotationsRef.current]
+        redoHistoryRef.current = []
+      }
+      annotationsRef.current = next
+      setAnnotations(next)
+      syncHistoryFlags()
+    },
+    [syncHistoryFlags]
+  )
 
   const getScales = useCallback(() => {
     const p = previewRef.current
@@ -231,7 +327,7 @@ export const ScreenshotOverlay: FC = () => {
     [getScales]
   )
 
-  // Paint 4-scrim dark mask + cutout frame + dimension pill straight to DOM (no box-shadow, no React re-render)
+  // Paint 4-scrim dark mask + cutout frame + dimension pill straight to DOM (zero React re-render)
   const paintSelectionChrome = useCallback(
     (displayRect: SelectionRect | null) => {
       const v = viewportRef.current
@@ -285,9 +381,14 @@ export const ScreenshotOverlay: FC = () => {
     [toPhysicalRect]
   )
 
-  // Paint annotations onto clipped selection canvas
+  // Paint annotations + optional active selection gizmo onto clipped selection canvas
   const redrawAnnotations = useCallback(
-    (activeRect: SelectionRect | null, anns: Annotation[], draft: Annotation | null) => {
+    (
+      activeRect: SelectionRect | null,
+      anns: Annotation[],
+      draft: Annotation | null,
+      highlightId: string | null = selectedAnnIdRef.current
+    ) => {
       const canvas = overlayCanvasRef.current
       const p = previewRef.current
       if (!canvas || !activeRect || !p) return
@@ -302,14 +403,25 @@ export const ScreenshotOverlay: FC = () => {
       ctx.clearRect(0, 0, targetW, targetH)
 
       const srcData = sourceDataRef.current
+      const hiddenId = editingTextIdRef.current
+      let selectedAnn: Annotation | null = null
+
       for (const ann of anns) {
+        if (hiddenId && ann.id === hiddenId) continue
         drawAnnotation(ctx, ann, srcData, p.width, p.height, -physCrop.x, -physCrop.y)
+        if (highlightId && ann.id === highlightId) {
+          selectedAnn = ann
+        }
       }
       if (draft) {
         drawAnnotation(ctx, draft, srcData, p.width, p.height, -physCrop.x, -physCrop.y)
       }
+      if (selectedAnn && !draft) {
+        const { sx } = getScales()
+        drawSelectionGizmo(ctx, selectedAnn, -physCrop.x, -physCrop.y, sx)
+      }
     },
-    [toPhysicalRect]
+    [toPhysicalRect, getScales]
   )
 
   const showToast = useCallback((msg: string) => {
@@ -332,15 +444,25 @@ export const ScreenshotOverlay: FC = () => {
       interactionRef.current = { kind: 'idle' }
       rectRef.current = null
       hoveredWinRef.current = null
-      redoStackRef.current = []
+      primaryHitRef.current = null
+      tabIndexRef.current = 0
+      historyRef.current = []
+      redoHistoryRef.current = []
+      annotationsRef.current = []
+      selectedAnnIdRef.current = null
       committedTextOnSubmitRef.current = false
 
       setIsInteracting(false)
       setRect(null)
       setIsSelectionLocked(false)
+      setToolbarVisible(true)
       setActiveTool(null)
       setAnnotations([])
+      setSelectedAnnId(null)
+      setHistoryMeta({ canUndo: false, canRedo: false })
       setTextDraft(null)
+      setContextMenu(null)
+      setHoverCursorCss(null)
       setSubmitting(false)
       setToastMsg(null)
       paintSelectionChrome(null)
@@ -398,8 +520,11 @@ export const ScreenshotOverlay: FC = () => {
         viewportRef.current = { width: vw, height: vh }
         previewRef.current = meta
         cursorCssRef.current = { x: meta.cursorX / sx, y: meta.cursorY / sy }
-        const initHover = hitTestWindows(meta.windows, meta.cursorX, meta.cursorY)
+        const initHits = hitTestWindowsAll(meta.windows, meta.cursorX, meta.cursorY)
+        const initHover = initHits[0] ?? null
+        primaryHitRef.current = initHover
         hoveredWinRef.current = initHover
+        tabIndexRef.current = 0
 
         setViewport({ width: vw, height: vh })
         setPreview(meta)
@@ -474,11 +599,21 @@ export const ScreenshotOverlay: FC = () => {
     if (!sourceReady) return
     if (isSelectionLocked && rect) {
       paintSelectionChrome(rect)
-      redrawAnnotations(rect, annotations, null)
+      redrawAnnotations(rect, annotations, null, selectedAnnId)
     } else if (!isSelectionLocked) {
       paintSelectionChrome(hoveredWinRef.current ? toCssRect(hoveredWinRef.current) : null)
     }
-  }, [sourceReady, isSelectionLocked, rect, annotations, paintSelectionChrome, redrawAnnotations, toCssRect])
+  }, [
+    sourceReady,
+    isSelectionLocked,
+    rect,
+    annotations,
+    selectedAnnId,
+    textDraft?.editingId,
+    paintSelectionChrome,
+    redrawAnnotations,
+    toCssRect,
+  ])
 
   useEffect(() => {
     if (textDraft && textAreaRef.current) {
@@ -491,12 +626,45 @@ export const ScreenshotOverlay: FC = () => {
     [config?.selection.actionItems]
   )
 
+  const selectedAnn = useMemo(
+    () => (selectedAnnId ? annotations.find((a) => a.id === selectedAnnId) ?? null : null),
+    [annotations, selectedAnnId]
+  )
+
   const commitTextDraft = useCallback(
     (draftOverride?: TextDraft | null): Annotation[] => {
       const target = draftOverride !== undefined ? draftOverride : textDraft
       if (!target) return annotationsRef.current
       const trimmed = target.value.replace(/\s+$/, '')
+      editingTextIdRef.current = undefined
       setTextDraft(null)
+
+      if (target.editingId) {
+        if (!trimmed) {
+          const next = annotationsRef.current.filter((a) => a.id !== target.editingId)
+          commitAnnotations(next, true)
+          if (selectedAnnIdRef.current === target.editingId) setSelectedAnnId(null)
+          return next
+        }
+        const existing = annotationsRef.current.find((a) => a.id === target.editingId)
+        if (
+          existing &&
+          existing.type === 'text' &&
+          existing.text === trimmed &&
+          existing.color === target.color &&
+          existing.fontSize === target.fontSize
+        ) {
+          return annotationsRef.current
+        }
+        const next = annotationsRef.current.map((a) =>
+          a.id === target.editingId && a.type === 'text'
+            ? { ...a, text: trimmed, color: target.color, fontSize: target.fontSize }
+            : a
+        )
+        commitAnnotations(next, true)
+        return next
+      }
+
       if (!trimmed) return annotationsRef.current
 
       const newAnn: TextAnnotation = {
@@ -509,11 +677,11 @@ export const ScreenshotOverlay: FC = () => {
         fontSize: target.fontSize,
       }
       const next = [...annotationsRef.current, newAnn]
-      setAnnotations(next)
-      redoStackRef.current = []
+      commitAnnotations(next, true)
+      setSelectedAnnId(newAnn.id)
       return next
     },
-    [textDraft]
+    [textDraft, commitAnnotations]
   )
 
   const buildExportPayload = useCallback(
@@ -537,6 +705,7 @@ export const ScreenshotOverlay: FC = () => {
   const handleCopyDone = useCallback(async () => {
     const activeRect = rectRef.current
     if (submitting || !activeRect) return
+    setContextMenu(null)
     committedTextOnSubmitRef.current = true
     const finalAnnotations = commitTextDraft()
     setSubmitting(true)
@@ -558,6 +727,7 @@ export const ScreenshotOverlay: FC = () => {
   const handleSaveFile = useCallback(async () => {
     const activeRect = rectRef.current
     if (submitting || !activeRect) return
+    setContextMenu(null)
     committedTextOnSubmitRef.current = true
     const finalAnnotations = commitTextDraft()
     setSubmitting(true)
@@ -580,6 +750,7 @@ export const ScreenshotOverlay: FC = () => {
   const handleStartLongshot = useCallback(async () => {
     const activeRect = rectRef.current
     if (submitting || !activeRect) return
+    setContextMenu(null)
     committedTextOnSubmitRef.current = true
     commitTextDraft()
     setSubmitting(true)
@@ -610,6 +781,7 @@ export const ScreenshotOverlay: FC = () => {
     }) => {
       const activeRect = rectRef.current
       if (submitting || !activeRect) return
+      setContextMenu(null)
       committedTextOnSubmitRef.current = true
       const finalAnnotations = commitTextDraft()
       setSubmitting(true)
@@ -642,32 +814,108 @@ export const ScreenshotOverlay: FC = () => {
   )
 
   const handleUndo = useCallback(() => {
+    setContextMenu(null)
     if (textDraft) {
+      editingTextIdRef.current = undefined
       setTextDraft(null)
       return
     }
-    const prev = annotationsRef.current
-    if (prev.length === 0) return
-    const last = prev[prev.length - 1]
-    redoStackRef.current = [...redoStackRef.current, last]
-    setAnnotations(prev.slice(0, -1))
-  }, [textDraft])
+    const stack = historyRef.current
+    if (stack.length === 0) return
+    const previous = stack[stack.length - 1]
+    historyRef.current = stack.slice(0, -1)
+    redoHistoryRef.current = [...redoHistoryRef.current, annotationsRef.current]
+    annotationsRef.current = previous
+    setAnnotations(previous)
+    if (selectedAnnIdRef.current && !previous.some((a) => a.id === selectedAnnIdRef.current)) {
+      setSelectedAnnId(null)
+    }
+    syncHistoryFlags()
+  }, [textDraft, syncHistoryFlags])
 
   const handleRedo = useCallback(() => {
-    const stack = redoStackRef.current
+    setContextMenu(null)
+    const stack = redoHistoryRef.current
     if (stack.length === 0) return
-    const last = stack[stack.length - 1]
-    redoStackRef.current = stack.slice(0, -1)
-    setAnnotations((a) => [...a, last])
-  }, [])
+    const next = stack[stack.length - 1]
+    redoHistoryRef.current = stack.slice(0, -1)
+    historyRef.current = [...historyRef.current.slice(-49), annotationsRef.current]
+    annotationsRef.current = next
+    setAnnotations(next)
+    if (selectedAnnIdRef.current && !next.some((a) => a.id === selectedAnnIdRef.current)) {
+      setSelectedAnnId(null)
+    }
+    syncHistoryFlags()
+  }, [syncHistoryFlags])
+
+  const handleDeleteSelected = useCallback(() => {
+    const id = selectedAnnIdRef.current
+    if (!id) return
+    const next = annotationsRef.current.filter((a) => a.id !== id)
+    if (next.length !== annotationsRef.current.length) {
+      setSelectedAnnId(null)
+      commitAnnotations(next, true)
+    }
+  }, [commitAnnotations])
 
   const handleSelectTool = useCallback(
     (tool: DrawTool) => {
+      setContextMenu(null)
       if (textDraft) commitTextDraft()
-      setActiveTool((prev) => (prev === tool ? null : tool))
+      setActiveTool((prev) => {
+        const next = prev === tool ? null : tool
+        if (next && selectedAnnIdRef.current) {
+          const curSel = annotationsRef.current.find((a) => a.id === selectedAnnIdRef.current)
+          if (curSel && curSel.type !== next) {
+            setSelectedAnnId(null)
+          }
+        }
+        return next
+      })
     },
     [textDraft, commitTextDraft]
   )
+
+  const handleChangeStyle = useCallback(
+    (patch: Partial<ToolStyle>) => {
+      setToolStyle((prev) => ({ ...prev, ...patch }))
+      if (textDraft) {
+        setTextDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                color: patch.color ?? prev.color,
+                fontSize: patch.fontSize ?? prev.fontSize,
+              }
+            : null
+        )
+        return
+      }
+      const selId = selectedAnnIdRef.current
+      if (selId) {
+        const next = annotationsRef.current.map((ann) =>
+          ann.id === selId ? applyStylePatch(ann, patch) : ann
+        )
+        commitAnnotations(next, true)
+      }
+    },
+    [textDraft, commitAnnotations]
+  )
+
+  const handleSelectFullScreen = useCallback(() => {
+    const v = viewportRef.current
+    const fullRect: SelectionRect = { x: 0, y: 0, width: v.width, height: v.height }
+    interactionRef.current = { kind: 'idle' }
+    rectRef.current = fullRect
+    hoveredWinRef.current = null
+    setContextMenu(null)
+    setIsInteracting(false)
+    setRect(fullRect)
+    setIsSelectionLocked(true)
+    setToolbarVisible(true)
+    magnifierRef.current?.setVisible(false)
+    paintSelectionChrome(fullRect)
+  }, [paintSelectionChrome])
 
   const handleCopyColor = useCallback(() => {
     const src = sourceDataRef.current
@@ -677,35 +925,80 @@ export const ScreenshotOverlay: FC = () => {
     const px = Math.max(0, Math.min(p.width - 1, Math.floor(cursorCssRef.current.x * sx)))
     const py = Math.max(0, Math.min(p.height - 1, Math.floor(cursorCssRef.current.y * sy)))
     const idx = (py * p.width + px) * 4
-    const hex = `#${toHex(src[idx] ?? 0)}${toHex(src[idx + 1] ?? 0)}${toHex(src[idx + 2] ?? 0)}`
-    void invoke('copy_to_clipboard', { text: hex }).then(() => {
-      showToast(`${t('screenshot.colorCopied')} ${hex}`)
+    const r = src[idx] ?? 0
+    const g = src[idx + 1] ?? 0
+    const b = src[idx + 2] ?? 0
+    const mode = magnifierRef.current?.getColorMode() ?? 'rgb'
+    const colorText = mode === 'hex' ? `#${toHex(r)}${toHex(g)}${toHex(b)}` : `RGB(${r}, ${g}, ${b})`
+    void invoke('copy_to_clipboard', { text: colorText }).then(() => {
+      showToast(`${t('screenshot.colorCopied')} ${colorText}`)
     })
   }, [getScales, showToast, t])
 
   const resetToHover = useCallback(() => {
     interactionRef.current = { kind: 'idle' }
     rectRef.current = null
-    redoStackRef.current = []
+    historyRef.current = []
+    redoHistoryRef.current = []
+    annotationsRef.current = []
+    selectedAnnIdRef.current = null
+    editingTextIdRef.current = undefined
     setIsInteracting(false)
+    setContextMenu(null)
+    setHoverCursorCss(null)
     setTextDraft(null)
     setRect(null)
     setIsSelectionLocked(false)
+    setToolbarVisible(true)
     setActiveTool(null)
+    setSelectedAnnId(null)
     setAnnotations([])
+    setHistoryMeta({ canUndo: false, canRedo: false })
     paintSelectionChrome(null)
     magnifierRef.current?.setVisible(true)
   }, [paintSelectionChrome])
 
+  const openTextDraftForEdit = useCallback(
+    (ann: TextAnnotation) => {
+      const { sx, sy } = getScales()
+      setContextMenu(null)
+      setSelectedAnnId(ann.id)
+      setTextDraft({
+        id: ann.id,
+        editingId: ann.id,
+        physX: ann.x,
+        physY: ann.y,
+        cssX: ann.x / sx,
+        cssY: ann.y / sy,
+        value: ann.text,
+        color: ann.color,
+        fontSize: ann.fontSize,
+      })
+    },
+    [getScales]
+  )
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      shiftPressedRef.current = e.shiftKey
       const target = e.target as HTMLElement | null
       const inTextarea = target?.tagName === 'TEXTAREA'
 
       if (e.key === 'Escape') {
         e.preventDefault()
-        if (textDraft) commitTextDraft()
-        else handleCancel()
+        if (contextMenu) {
+          setContextMenu(null)
+          return
+        }
+        if (textDraft) {
+          commitTextDraft()
+          return
+        }
+        if (selectedAnnIdRef.current) {
+          setSelectedAnnId(null)
+          return
+        }
+        handleCancel()
         return
       }
 
@@ -714,6 +1007,33 @@ export const ScreenshotOverlay: FC = () => {
           e.preventDefault()
           commitTextDraft()
         }
+        return
+      }
+
+      if (e.key === 'Shift' && !e.repeat && !lockedRef.current) {
+        magnifierRef.current?.toggleColorMode()
+        return
+      }
+
+      if (e.key === 'Tab' && !lockedRef.current) {
+        e.preventDefault()
+        const p = previewRef.current
+        if (!p) return
+        const physPt = toPhysicalPoint(cursorCssRef.current)
+        const hits = hitTestWindowsAll(p.windows, physPt.x, physPt.y)
+        if (hits.length > 1) {
+          tabIndexRef.current = (tabIndexRef.current + 1) % hits.length
+          const nextHit = hits[tabIndexRef.current]
+          hoveredWinRef.current = nextHit
+          paintSelectionChrome(toCssRect(nextHit))
+          magnifierRef.current?.update(cursorCssRef.current, physPt, nextHit)
+        }
+        return
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        handleSelectFullScreen()
         return
       }
 
@@ -727,6 +1047,12 @@ export const ScreenshotOverlay: FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault()
         handleRedo()
+        return
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnIdRef.current) {
+        e.preventDefault()
+        handleDeleteSelected()
         return
       }
 
@@ -768,27 +1094,50 @@ export const ScreenshotOverlay: FC = () => {
         const v = viewportRef.current
         const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
         const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
-        const next = {
-          ...prev,
-          x: Math.max(0, Math.min(v.width - prev.width, prev.x + dx)),
-          y: Math.max(0, Math.min(v.height - prev.height, prev.y + dy)),
+        let next: SelectionRect
+        if (e.shiftKey) {
+          next = {
+            ...prev,
+            width: Math.max(12, Math.min(v.width - prev.x, prev.width + dx)),
+            height: Math.max(12, Math.min(v.height - prev.y, prev.height + dy)),
+          }
+        } else {
+          next = {
+            ...prev,
+            x: Math.max(0, Math.min(v.width - prev.width, prev.x + dx)),
+            y: Math.max(0, Math.min(v.height - prev.height, prev.y + dy)),
+          }
         }
         rectRef.current = next
         setRect(next)
       }
     }
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      shiftPressedRef.current = e.shiftKey
+    }
+
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
   }, [
+    contextMenu,
     textDraft,
     commitTextDraft,
     handleCancel,
+    handleSelectFullScreen,
     handleUndo,
     handleRedo,
+    handleDeleteSelected,
     handleSaveFile,
     handleCopyDone,
     handleCopyColor,
+    paintSelectionChrome,
+    toPhysicalPoint,
+    toCssRect,
   ])
 
   const pointInRect = (p: Point, r: SelectionRect) =>
@@ -801,6 +1150,7 @@ export const ScreenshotOverlay: FC = () => {
     const p = previewRef.current
     if (!raw || !p) return
 
+    shiftPressedRef.current = raw.shiftKey
     const v = viewportRef.current
     const pt = clampToViewport(raw.x, raw.y, v.width, v.height)
     cursorCssRef.current = pt
@@ -810,10 +1160,51 @@ export const ScreenshotOverlay: FC = () => {
 
     if (mode.kind === 'idle') {
       if (!lockedRef.current) {
-        const hit = hitTestWindows(p.windows, physPt.x, physPt.y)
-        hoveredWinRef.current = hit
-        paintSelectionChrome(hit ? toCssRect(hit) : null)
-        magnifierRef.current?.update(pt, physPt, hit)
+        const hits = hitTestWindowsAll(p.windows, physPt.x, physPt.y)
+        const firstHit = hits[0] ?? null
+        if (!sameWindowRect(firstHit, primaryHitRef.current)) {
+          primaryHitRef.current = firstHit
+          tabIndexRef.current = 0
+        }
+        const activeHit = hits.length > 0 ? hits[tabIndexRef.current % hits.length] : null
+        hoveredWinRef.current = activeHit
+        paintSelectionChrome(activeHit ? toCssRect(activeHit) : null)
+        magnifierRef.current?.update(pt, physPt, activeHit)
+      } else if (rootRef.current) {
+        // Direct DOM cursor feedback for annotation handles / selectable annotations (zero React render!)
+        let nextCursor =
+          activeToolRef.current === 'text'
+            ? 'text'
+            : activeToolRef.current
+              ? 'crosshair'
+              : rectRef.current && pointInRect(pt, rectRef.current)
+                ? 'move'
+                : 'default'
+
+        const selId = selectedAnnIdRef.current
+        if (selId) {
+          const sel = annotationsRef.current.find((a) => a.id === selId)
+          if (sel) {
+            const h = hitTestAnnotationHandle(sel, physPt, sx)
+            if (h) {
+              nextCursor = cursorForAnnHandle(h)
+              if (rootRef.current.style.cursor !== nextCursor) {
+                rootRef.current.style.cursor = nextCursor
+              }
+              return
+            }
+          }
+        }
+        const canSelectAny = !activeToolRef.current || activeToolRef.current !== 'mosaic'
+        if (canSelectAny && rectRef.current && pointInRect(pt, rectRef.current)) {
+          const hit = hitTestAnnotation(annotationsRef.current, physPt, sx)
+          if (hit && (!activeToolRef.current || hit.id === selId || hit.type === 'text')) {
+            nextCursor = hit.type === 'text' && activeToolRef.current === 'text' ? 'text' : 'move'
+          }
+        }
+        if (rootRef.current.style.cursor !== nextCursor) {
+          rootRef.current.style.cursor = nextCursor
+        }
       }
       return
     }
@@ -855,6 +1246,34 @@ export const ScreenshotOverlay: FC = () => {
       return
     }
 
+    if (mode.kind === 'moving-ann') {
+      const dx = physPt.x - mode.startPhys.x
+      const dy = physPt.y - mode.startPhys.y
+      if (!mode.moved && Math.hypot(dx, dy) >= 2) mode.moved = true
+      const movedAnn = translateAnnotation(mode.originAnn, dx, dy)
+      const nextList = mode.originAnnotations.map((a) => (a.id === mode.annId ? movedAnn : a))
+      annotationsRef.current = nextList
+      redrawAnnotations(rectRef.current, nextList, null, mode.annId)
+      return
+    }
+
+    if (mode.kind === 'resizing-ann') {
+      const dx = physPt.x - mode.startPhys.x
+      const dy = physPt.y - mode.startPhys.y
+      if (!mode.moved && Math.hypot(dx, dy) >= 2) mode.moved = true
+      const resizedAnn = resizeAnnotation(
+        mode.originAnn,
+        mode.handle,
+        dx,
+        dy,
+        shiftPressedRef.current
+      )
+      const nextList = mode.originAnnotations.map((a) => (a.id === mode.annId ? resizedAnn : a))
+      annotationsRef.current = nextList
+      redrawAnnotations(rectRef.current, nextList, null, mode.annId)
+      return
+    }
+
     if (mode.kind === 'drawing') {
       const activeRect = rectRef.current
       const clampedCss = activeRect
@@ -864,24 +1283,13 @@ export const ScreenshotOverlay: FC = () => {
           }
         : pt
       const drawPhys = toPhysicalPoint(clampedCss)
-      const d = mode.draft
-
-      if (d.type === 'rect' || d.type === 'ellipse') {
-        d.width = drawPhys.x - d.x
-        d.height = drawPhys.y - d.y
-      } else if (d.type === 'arrow') {
-        d.x2 = drawPhys.x
-        d.y2 = drawPhys.y
-      } else if (d.type === 'brush' || d.type === 'mosaic') {
-        d.points.push(drawPhys)
-      }
-
-      redrawAnnotations(activeRect, annotationsRef.current, d)
+      constrainDrawDraft(mode.draft, mode.startPhys, drawPhys, shiftPressedRef.current)
+      redrawAnnotations(activeRect, annotationsRef.current, mode.draft, null)
     }
   }, [getScales, paintSelectionChrome, toCssRect, toPhysicalRect, toPhysicalPoint, redrawAnnotations])
 
   const handleRootPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    pendingMoveRef.current = { x: e.clientX, y: e.clientY }
+    pendingMoveRef.current = { x: e.clientX, y: e.clientY, shiftKey: e.shiftKey }
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(flushPointerMove)
     }
@@ -892,6 +1300,7 @@ export const ScreenshotOverlay: FC = () => {
     if (submitting || !activeRect || e.button !== 0) return
     e.stopPropagation()
     e.preventDefault()
+    setContextMenu(null)
     if (textDraft) commitTextDraft()
     const v = viewportRef.current
     const pt = clampToViewport(e.clientX, e.clientY, v.width, v.height)
@@ -910,20 +1319,29 @@ export const ScreenshotOverlay: FC = () => {
   const handleRootPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (submitting) return
     const target = e.target as HTMLElement | null
-    if (target?.closest('[data-screenshot-bar="true"]') || target?.closest('[data-screenshot-text="true"]')) {
+    if (
+      target?.closest('[data-screenshot-bar="true"]') ||
+      target?.closest('[data-screenshot-text="true"]') ||
+      target?.closest('[data-screenshot-menu="true"]')
+    ) {
       return
+    }
+    if (contextMenu) {
+      setContextMenu(null)
     }
     if (e.button !== 0) return
 
     e.preventDefault()
+    shiftPressedRef.current = e.shiftKey
     const v = viewportRef.current
     const pt = clampToViewport(e.clientX, e.clientY, v.width, v.height)
     cursorCssRef.current = pt
     const p = previewRef.current
     const { sx, sy } = getScales()
+    const physPt = { x: pt.x * sx, y: pt.y * sy }
 
     if (!lockedRef.current || !rectRef.current) {
-      const hovered = p ? hitTestWindows(p.windows, pt.x * sx, pt.y * sy) : null
+      const hovered = p ? hitTestWindowsAll(p.windows, physPt.x, physPt.y)[tabIndexRef.current] ?? null : null
       interactionRef.current = { kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false }
       setIsInteracting(true)
       magnifierRef.current?.setVisible(true)
@@ -938,15 +1356,62 @@ export const ScreenshotOverlay: FC = () => {
 
     const activeRect = rectRef.current
     if (pointInRect(pt, activeRect)) {
+      // 1. Check handles of currently selected annotation
+      if (selectedAnnIdRef.current) {
+        const curSel = annotationsRef.current.find((a) => a.id === selectedAnnIdRef.current)
+        if (curSel) {
+          const handle = hitTestAnnotationHandle(curSel, physPt, sx)
+          if (handle) {
+            setHoverCursorCss(cursorForAnnHandle(handle))
+            interactionRef.current = {
+              kind: 'resizing-ann',
+              annId: curSel.id,
+              handle,
+              startPhys: physPt,
+              originAnn: curSel,
+              originAnnotations: annotationsRef.current,
+              moved: false,
+            }
+            e.currentTarget.setPointerCapture(e.pointerId)
+            return
+          }
+        }
+      }
+
+      // 2. Check clicking on an existing annotation (when no draw tool is active, or clicking selected annotation, or clicking existing text when text tool is active)
+      const hitAnn = hitTestAnnotation(annotationsRef.current, physPt, sx)
+      if (
+        hitAnn &&
+        (!activeTool ||
+          hitAnn.id === selectedAnnIdRef.current ||
+          (activeTool === 'text' && hitAnn.type === 'text'))
+      ) {
+        setSelectedAnnId(hitAnn.id)
+        setHoverCursorCss('move')
+        interactionRef.current = {
+          kind: 'moving-ann',
+          annId: hitAnn.id,
+          startPhys: physPt,
+          originAnn: hitAnn,
+          originAnnotations: annotationsRef.current,
+          moved: false,
+        }
+        e.currentTarget.setPointerCapture(e.pointerId)
+        return
+      }
+
+      // 3. No active draw tool -> deselect annotation & move capture box
       if (!activeTool) {
+        if (selectedAnnIdRef.current) setSelectedAnnId(null)
         interactionRef.current = { kind: 'moving', startCss: pt, originRect: activeRect }
         setIsInteracting(true)
         e.currentTarget.setPointerCapture(e.pointerId)
         return
       }
 
-      const physPt = toPhysicalPoint(pt)
+      // 4. Create new annotation with activeTool
       if (activeTool === 'text') {
+        setSelectedAnnId(null)
         setTextDraft({
           id: `txt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           physX: physPt.x,
@@ -955,68 +1420,109 @@ export const ScreenshotOverlay: FC = () => {
           cssY: pt.y,
           value: '',
           color: toolStyle.color,
-          fontSize: fontSizeForSize(toolStyle.size),
+          fontSize: toolStyle.fontSize,
         })
         return
       }
 
       if (activeTool === 'step') {
         const nextIdx = nextStepNumber(annotationsRef.current)
-        setAnnotations((prev) => [
-          ...prev,
+        const stepId = `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        const next = [
+          ...annotationsRef.current,
           {
-            id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            type: 'step',
+            id: stepId,
+            type: 'step' as const,
             x: physPt.x,
             y: physPt.y,
             index: nextIdx,
             color: toolStyle.color,
             radius: stepRadiusForSize(toolStyle.size),
           },
-        ])
-        redoStackRef.current = []
+        ]
+        commitAnnotations(next, true)
+        setSelectedAnnId(stepId)
         return
       }
 
+      setSelectedAnnId(null)
       const id = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       const sw = strokeWidthForSize(toolStyle.size)
       let draft: Annotation
       switch (activeTool) {
         case 'rect':
-          draft = { id, type: 'rect', x: physPt.x, y: physPt.y, width: 0, height: 0, color: toolStyle.color, strokeWidth: sw }
+          draft = {
+            id,
+            type: 'rect',
+            x: physPt.x,
+            y: physPt.y,
+            width: 0,
+            height: 0,
+            color: toolStyle.color,
+            strokeWidth: sw,
+          }
           break
         case 'ellipse':
-          draft = { id, type: 'ellipse', x: physPt.x, y: physPt.y, width: 0, height: 0, color: toolStyle.color, strokeWidth: sw }
+          draft = {
+            id,
+            type: 'ellipse',
+            x: physPt.x,
+            y: physPt.y,
+            width: 0,
+            height: 0,
+            color: toolStyle.color,
+            strokeWidth: sw,
+          }
           break
         case 'arrow':
-          draft = { id, type: 'arrow', x1: physPt.x, y1: physPt.y, x2: physPt.x, y2: physPt.y, color: toolStyle.color, strokeWidth: sw }
+          draft = {
+            id,
+            type: 'arrow',
+            x1: physPt.x,
+            y1: physPt.y,
+            x2: physPt.x,
+            y2: physPt.y,
+            color: toolStyle.color,
+            strokeWidth: sw,
+          }
           break
         case 'brush':
-          draft = { id, type: 'brush', points: [physPt], color: toolStyle.color, strokeWidth: sw }
+          draft = {
+            id,
+            type: 'brush',
+            points: [physPt],
+            color: toolStyle.color,
+            strokeWidth: sw,
+            highlighter: toolStyle.brushHighlighter,
+          }
           break
         case 'mosaic':
           draft = {
             id,
             type: 'mosaic',
             points: [physPt],
-            blockSize: mosaicBlockForSize(toolStyle.size),
+            blockSize: toolStyle.mosaicIntensity,
             brushRadius: mosaicBrushRadiusForSize(toolStyle.size),
+            mode: toolStyle.mosaicMode,
           }
           break
       }
 
-      interactionRef.current = { kind: 'drawing', tool: activeTool, draft }
+      interactionRef.current = { kind: 'drawing', tool: activeTool, startPhys: physPt, draft }
       e.currentTarget.setPointerCapture(e.pointerId)
     } else if (!activeTool && annotationsRef.current.length === 0) {
-      const hovered = p ? hitTestWindows(p.windows, pt.x * sx, pt.y * sy) : null
+      const hovered = p ? hitTestWindowsAll(p.windows, physPt.x, physPt.y)[0] ?? null : null
       rectRef.current = null
       lockedRef.current = false
       setIsSelectionLocked(false)
+      setSelectedAnnId(null)
       setRect(null)
       interactionRef.current = { kind: 'selecting', startCss: pt, hoveredWindow: hovered, moved: false }
       setIsInteracting(true)
       magnifierRef.current?.setVisible(true)
       e.currentTarget.setPointerCapture(e.pointerId)
+    } else if (selectedAnnIdRef.current) {
+      setSelectedAnnId(null)
     }
   }
 
@@ -1033,8 +1539,11 @@ export const ScreenshotOverlay: FC = () => {
     }
 
     interactionRef.current = { kind: 'idle' }
+    shiftPressedRef.current = e.shiftKey
     const v = viewportRef.current
     const pt = clampToViewport(e.clientX, e.clientY, v.width, v.height)
+    const { sx } = getScales()
+    const physPt = toPhysicalPoint(pt)
 
     if (current.kind === 'selecting') {
       setIsInteracting(false)
@@ -1072,6 +1581,20 @@ export const ScreenshotOverlay: FC = () => {
       return
     }
 
+    if (current.kind === 'moving-ann' || current.kind === 'resizing-ann') {
+      setHoverCursorCss(null)
+      if (current.moved) {
+        historyRef.current = [...historyRef.current.slice(-49), current.originAnnotations]
+        redoHistoryRef.current = []
+        setAnnotations([...annotationsRef.current])
+        syncHistoryFlags()
+      } else {
+        annotationsRef.current = current.originAnnotations
+        redrawAnnotations(rectRef.current, current.originAnnotations, null, current.annId)
+      }
+      return
+    }
+
     if (current.kind === 'drawing') {
       let finalized: Annotation | null = current.draft
       if (finalized.type === 'rect' || finalized.type === 'ellipse') {
@@ -1096,10 +1619,18 @@ export const ScreenshotOverlay: FC = () => {
 
       if (finalized) {
         const next = [...annotationsRef.current, finalized]
-        setAnnotations(next)
-        redoStackRef.current = []
+        commitAnnotations(next, true)
+        setSelectedAnnId(finalized.id)
       } else {
-        redrawAnnotations(rectRef.current, annotationsRef.current, null)
+        // Tiny click without dragging -> select existing annotation underneath if present
+        const hit =
+          activeTool !== 'mosaic' ? hitTestAnnotation(annotationsRef.current, physPt, sx) : null
+        if (hit) {
+          setSelectedAnnId(hit.id)
+        } else {
+          setSelectedAnnId(null)
+          redrawAnnotations(rectRef.current, annotationsRef.current, null, null)
+        }
       }
     }
   }
@@ -1107,44 +1638,100 @@ export const ScreenshotOverlay: FC = () => {
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault()
     if (submitting) return
-    if (textDraft) commitTextDraft()
-    else if (rectRef.current || lockedRef.current) resetToHover()
-    else handleCancel()
+    const target = e.target as HTMLElement | null
+    if (target?.closest('[data-screenshot-bar="true"]') || target?.closest('[data-screenshot-menu="true"]')) {
+      return
+    }
+
+    if (textDraft) {
+      commitTextDraft()
+      return
+    }
+
+    const activeRect = rectRef.current
+    if (lockedRef.current && activeRect) {
+      if (pointInRect({ x: e.clientX, y: e.clientY }, activeRect)) {
+        const menuW = 196
+        const menuH = 420
+        const mx = Math.max(8, Math.min(e.clientX, viewportRef.current.width - menuW - 8))
+        const my = Math.max(8, Math.min(e.clientY, viewportRef.current.height - menuH - 8))
+        setContextMenu({ x: mx, y: my })
+      } else if (annotationsRef.current.length === 0) {
+        resetToHover()
+      } else {
+        setContextMenu(null)
+      }
+      return
+    }
+
+    handleCancel()
   }
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const activeRect = rectRef.current
-    if (submitting || !lockedRef.current || !activeRect || activeTool) return
+    if (submitting || !lockedRef.current || !activeRect) return
     const target = e.target as HTMLElement | null
-    if (target?.closest('[data-screenshot-bar="true"]')) return
-    if (pointInRect({ x: e.clientX, y: e.clientY }, activeRect)) {
+    if (
+      target?.closest('[data-screenshot-bar="true"]') ||
+      target?.closest('[data-screenshot-menu="true"]') ||
+      target?.closest('[data-screenshot-text="true"]')
+    ) {
+      return
+    }
+
+    const { sx, sy } = getScales()
+    const physPt = { x: e.clientX * sx, y: e.clientY * sy }
+    const hit = hitTestAnnotation(annotationsRef.current, physPt, sx)
+    if (hit && hit.type === 'text') {
+      openTextDraftForEdit(hit)
+      return
+    }
+
+    if (!activeTool && pointInRect({ x: e.clientX, y: e.clientY }, activeRect)) {
       void handleCopyDone()
     }
   }
 
-  const showToolbar = isSelectionLocked && !isInteracting && Boolean(rect && rect.width >= 12 && rect.height >= 12)
-  const rootCursor =
-    activeTool === 'text'
-      ? 'cursor-text'
+  const showToolbar =
+    isSelectionLocked &&
+    toolbarVisible &&
+    !isInteracting &&
+    Boolean(rect && rect.width >= 12 && rect.height >= 12)
+
+  const rootCursor = hoverCursorCss
+    ? hoverCursorCss
+    : activeTool === 'text'
+      ? 'text'
       : isSelectionLocked && !activeTool
-        ? 'cursor-default'
-        : 'cursor-crosshair'
+        ? 'default'
+        : 'crosshair'
+
+  const menuTools: Array<{ id: DrawTool; labelKey: Parameters<typeof t>[0] }> = [
+    { id: 'rect', labelKey: 'screenshot.tool.rect' },
+    { id: 'ellipse', labelKey: 'screenshot.tool.ellipse' },
+    { id: 'arrow', labelKey: 'screenshot.tool.arrow' },
+    { id: 'brush', labelKey: 'screenshot.tool.brush' },
+    { id: 'mosaic', labelKey: 'screenshot.tool.mosaic' },
+    { id: 'text', labelKey: 'screenshot.tool.text' },
+    { id: 'step', labelKey: 'screenshot.tool.step' },
+  ]
 
   return (
     <div
       ref={rootRef}
+      style={{ cursor: rootCursor }}
       onPointerDown={handleRootPointerDown}
       onPointerMove={handleRootPointerMove}
       onPointerUp={finishInteraction}
       onPointerCancel={finishInteraction}
       onContextMenu={handleContextMenu}
       onDoubleClick={handleDoubleClick}
-      className={`fixed inset-0 h-screen w-screen overflow-hidden bg-black select-none ${rootCursor}`}
+      className="fixed inset-0 h-screen w-screen overflow-hidden bg-black select-none"
     >
       {/* Direct raw RGBA background canvas — zero PNG encode/decode */}
       <canvas ref={bgCanvasRef} className="pointer-events-none block h-full w-full select-none" />
 
-      {/* 4 zero-shadow dark scrims (replaces CPU-expensive 9999px box-shadow) */}
+      {/* 4 zero-shadow dark scrims */}
       <div
         ref={scrimFullRef}
         style={{ display: sourceReady ? 'block' : 'none' }}
@@ -1155,23 +1742,19 @@ export const ScreenshotOverlay: FC = () => {
       <div ref={scrimLeftRef} style={{ display: 'none' }} className="pointer-events-none fixed z-10 bg-black/48" />
       <div ref={scrimRightRef} style={{ display: 'none' }} className="pointer-events-none fixed z-10 bg-black/48" />
 
-      {/* Top Hint Pill (no backdrop-blur for smooth software rendering) */}
+      {/* Top Hint Pill */}
       {sourceReady && !isSelectionLocked && !isInteracting && (
         <div className="pointer-events-none fixed top-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/78 px-4 py-1.5 text-xs font-medium text-white shadow-md">
           {t('screenshot.hint')}
         </div>
       )}
 
-      {/* Selection / Window Auto-Detect Cutout (direct DOM positioning via ref) */}
+      {/* QQ #1a9cff Selection / Window Auto-Detect Cutout */}
       <div
         ref={cutoutRef}
         style={{ display: 'none' }}
-        className={`fixed z-15 border-[1.5px] border-[#1677ff] ${
-          !isSelectionLocked
-            ? 'pointer-events-none'
-            : activeTool
-              ? 'cursor-crosshair'
-              : 'cursor-move'
+        className={`fixed z-15 border-[1.5px] border-[#1a9cff] ${
+          !isSelectionLocked ? 'pointer-events-none' : ''
         }`}
       >
         {/* Clipped Live Annotation Canvas */}
@@ -1184,10 +1767,10 @@ export const ScreenshotOverlay: FC = () => {
         {/* Physical Dimension Badge */}
         <div
           ref={dimBadgeRef}
-          className="pointer-events-none absolute top-[-22px] left-0 rounded-[3px] bg-black/82 px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-white"
+          className="pointer-events-none absolute top-[-22px] left-0 rounded-[2px] bg-[#1e2229]/90 px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-white"
         />
 
-        {/* 8 Interactive QQ-Style Solid Blue Resize Handles */}
+        {/* 8 QQ Solid Blue Resize Handles */}
         {isSelectionLocked &&
           !isInteracting &&
           HANDLES.map((h) => (
@@ -1195,12 +1778,12 @@ export const ScreenshotOverlay: FC = () => {
               key={h.id}
               onPointerDown={(e) => handleResizePointerDown(e, h.id)}
               style={{ cursor: h.cursor }}
-              className={`absolute z-20 size-[7px] rounded-[1px] border border-white bg-[#1677ff] shadow-xs ${h.posClass}`}
+              className={`absolute z-20 size-[6px] rounded-[1px] border border-white bg-[#1a9cff] ${h.posClass}`}
             />
           ))}
       </div>
 
-      {/* Inline Text Editor */}
+      {/* Inline Auto-Focus Text Editor */}
       {textDraft && (
         <textarea
           ref={textAreaRef}
@@ -1223,11 +1806,11 @@ export const ScreenshotOverlay: FC = () => {
             fontFamily: '"Noto Sans SC Variable", "Microsoft YaHei", sans-serif',
             textShadow: '0 1px 3px rgba(0,0,0,0.55)',
           }}
-          className="fixed z-35 min-w-[120px] max-w-[420px] resize rounded border border-[#1677ff]/85 bg-black/35 px-1 py-0.5 font-semibold outline-none"
+          className="fixed z-35 min-w-[120px] max-w-[420px] resize rounded-[2px] border border-dashed border-[#1a9cff] bg-black/30 px-1.5 py-0.5 font-semibold outline-none"
         />
       )}
 
-      {/* Imperative High-Speed Magnifier HUD (native drawImage) */}
+      {/* Classic QQ Magnifier HUD */}
       {preview && (
         <MagnifierHud
           ref={magnifierRef}
@@ -1235,7 +1818,7 @@ export const ScreenshotOverlay: FC = () => {
           sourceData={sourceDataRef.current}
           sourceWidth={preview.width}
           sourceHeight={preview.height}
-          copyColorHint={config?.general.language.startsWith('en') ? 'C Copy color' : 'C 复制色值'}
+          colorHint={t('screenshot.colorModeHint')}
           initialCursorCss={cursorCssRef.current}
           initialCursorPhys={{ x: preview.cursorX, y: preview.cursorY }}
           initialSelectionPhys={hoveredWinRef.current}
@@ -1248,20 +1831,128 @@ export const ScreenshotOverlay: FC = () => {
         <ScreenshotToolbar
           rect={rect}
           activeTool={activeTool}
+          selectedAnnotationType={selectedAnn?.type ?? null}
           toolStyle={toolStyle}
-          canUndo={annotations.length > 0 || Boolean(textDraft)}
+          canUndo={historyMeta.canUndo || Boolean(textDraft)}
+          canRedo={historyMeta.canRedo}
           submitting={submitting}
           customActions={customActions}
           t={t}
           onSelectTool={handleSelectTool}
-          onChangeStyle={setToolStyle}
+          onChangeStyle={handleChangeStyle}
           onUndo={handleUndo}
+          onRedo={handleRedo}
           onVisionAction={(opts) => void handleVisionAction(opts)}
           onSave={() => void handleSaveFile()}
           onStartLongshot={() => void handleStartLongshot()}
           onCopyDone={() => void handleCopyDone()}
           onCancel={handleCancel}
         />
+      )}
+
+      {/* QQ Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          data-screenshot-menu="true"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="fixed z-50 w-[196px] rounded-[4px] border border-[#d6dbe3] bg-white py-1 text-[12px] text-[#2c3035] shadow-[0_6px_20px_rgba(0,0,0,0.22)]"
+        >
+          <button
+            type="button"
+            onClick={() => void handleCopyDone()}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left font-medium hover:bg-[#e8f4ff] hover:text-[#1a9cff]"
+          >
+            <span>{t('screenshot.menu.done')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSaveFile()}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff]"
+          >
+            <span>{t('screenshot.menu.save')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleStartLongshot()}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff]"
+          >
+            <span>{t('screenshot.menu.longshot')}</span>
+          </button>
+
+          <div className="my-1 h-px bg-[#ebeef5]" />
+
+          {menuTools.map((mt) => {
+            const isActive = activeTool === mt.id
+            return (
+              <button
+                key={mt.id}
+                type="button"
+                onClick={() => handleSelectTool(mt.id)}
+                className={`flex w-full cursor-pointer items-center justify-between px-3 py-1 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff] ${
+                  isActive ? 'font-semibold text-[#1a9cff]' : ''
+                }`}
+              >
+                <span>{t(mt.labelKey)}</span>
+                {isActive && <span className="text-[11px]">✓</span>}
+              </button>
+            )
+          })}
+
+          <button
+            type="button"
+            disabled={!historyMeta.canUndo && !textDraft}
+            onClick={handleUndo}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span>{t('screenshot.tool.undo')}</span>
+          </button>
+          <button
+            type="button"
+            disabled={!historyMeta.canRedo}
+            onClick={handleRedo}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span>{t('screenshot.tool.redo')}</span>
+          </button>
+
+          <div className="my-1 h-px bg-[#ebeef5]" />
+
+          <button
+            type="button"
+            onClick={handleSelectFullScreen}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff]"
+          >
+            <span>{t('screenshot.menu.fullscreen')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={resetToHover}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff]"
+          >
+            <span>{t('screenshot.menu.reselect')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setToolbarVisible((v) => !v)
+              setContextMenu(null)
+            }}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left hover:bg-[#e8f4ff] hover:text-[#1a9cff]"
+          >
+            <span>
+              {toolbarVisible
+                ? t('screenshot.menu.hideToolbar')
+                : t('screenshot.menu.showToolbar')}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left text-[#e53935] hover:bg-[#fdecec]"
+          >
+            <span>{t('screenshot.menu.exit')}</span>
+          </button>
+        </div>
       )}
 
       {/* Brief Color Copy / Error Toast */}

@@ -73,6 +73,33 @@ impl LongshotSession {
         self.overlap_warning = false;
     }
 
+    pub fn force_append_frame(&mut self, curr_frame: Vec<u8>) -> StitchOutcome {
+        let w = self.region.width as usize;
+        let h = self.region.height as usize;
+        let stride = w * 4;
+        if w == 0 || h == 0 || curr_frame.len() != h * stride {
+            return StitchOutcome::Unchanged;
+        }
+
+        let flush_rows = self.current_footer.len() / stride;
+        let curr_body_rows = self.stitched_body.len() / stride;
+        if curr_body_rows + flush_rows + h > MAX_LONGSHOT_HEIGHT {
+            return StitchOutcome::MaxHeightReached;
+        }
+
+        if !self.current_footer.is_empty() {
+            self.stitched_body.extend_from_slice(&self.current_footer);
+            self.current_footer.clear();
+        }
+
+        self.stitched_body.extend_from_slice(&curr_frame);
+        self.committed_bottom_in_prev = h;
+        self.prev_frame = curr_frame;
+        self.frame_count += 1;
+        self.overlap_warning = false;
+        StitchOutcome::Stitched
+    }
+
     pub fn total_height(&self) -> u32 {
         let stride = (self.region.width as usize) * 4;
         if stride == 0 {
