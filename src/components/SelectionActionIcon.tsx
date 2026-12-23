@@ -54,10 +54,16 @@ export const SELECTABLE_ACTION_ICONS = [
 interface SelectionActionIconProps {
   name?: string
   size?: number
+  strokeWidth?: number
   className?: string
 }
 
-export const SelectionActionIcon: FC<SelectionActionIconProps> = ({ name, size = 16, className }) => {
+export const SelectionActionIcon: FC<SelectionActionIconProps> = ({
+  name,
+  size = 16,
+  strokeWidth,
+  className,
+}) => {
   const Icon = (name ? ACTION_ICON_MAP[name] : undefined) ?? MessageSquareHeart
-  return <Icon size={size} className={className} />
+  return <Icon size={size} strokeWidth={strokeWidth} className={className} />
 }

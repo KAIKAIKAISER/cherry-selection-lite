@@ -20,7 +20,9 @@ pub struct LongshotSession {
     pub committed_bottom_in_prev: usize,
     pub prev_frame: Vec<u8>,
     pub frame_count: u32,
+    pub auto_scrolling: bool,
     pub capturing: bool,
+    pub reached_bottom: bool,
     pub max_height_reached: bool,
     pub overlap_warning: bool,
     pub active: bool,
@@ -32,7 +34,9 @@ pub struct LongshotProgressEvent {
     pub width: u32,
     pub height: u32,
     pub frame_count: u32,
+    pub auto_scrolling: bool,
     pub capturing: bool,
+    pub reached_bottom: bool,
     pub max_height_reached: bool,
     pub overlap_warning: bool,
     pub preview_data_url: String,
@@ -55,7 +59,9 @@ impl LongshotSession {
             committed_bottom_in_prev: h,
             prev_frame: initial_frame,
             frame_count: 1,
-            capturing: false, // Wait for user to click Start before capturing on mouse wheel
+            auto_scrolling: false,
+            capturing: true,
+            reached_bottom: false,
             max_height_reached: false,
             overlap_warning: false,
             active: true,
@@ -69,6 +75,9 @@ impl LongshotSession {
         self.committed_bottom_in_prev = h;
         self.prev_frame = frame;
         self.frame_count = 1;
+        self.auto_scrolling = false;
+        self.capturing = true;
+        self.reached_bottom = false;
         self.max_height_reached = false;
         self.overlap_warning = false;
     }
@@ -97,6 +106,7 @@ impl LongshotSession {
         self.prev_frame = curr_frame;
         self.frame_count += 1;
         self.overlap_warning = false;
+        self.reached_bottom = false;
         StitchOutcome::Stitched
     }
 
@@ -125,7 +135,9 @@ impl LongshotSession {
             width: w,
             height: h,
             frame_count: self.frame_count,
+            auto_scrolling: self.auto_scrolling,
             capturing: self.capturing,
+            reached_bottom: self.reached_bottom,
             max_height_reached: self.max_height_reached,
             overlap_warning: self.overlap_warning,
             preview_data_url,
@@ -133,8 +145,6 @@ impl LongshotSession {
     }
 }
 
-/// Samples directly from `(stitched_body, current_footer)` into a sharp preview buffer
-/// without cloning the full multi-megabyte stitched RGBA buffer on every wheel tick.
 fn build_preview_data_url_zero_clone(body: &[u8], footer: &[u8], w: u32, h: u32) -> String {
     if w == 0 || h == 0 {
         return String::new();
@@ -185,19 +195,49 @@ fn build_preview_data_url_zero_clone(body: &[u8], footer: &[u8], w: u32, h: u32)
     }
 }
 
-/// Up to 96 evenly spaced columns across `[4% .. w - 24px]` (excludes only right OS scrollbar,
-/// preserves sparse/centered webpage text and narrow content columns).
-fn sampled_columns(w: usize) -> Vec<usize> {
+/// Fast coarse difference across 24x32 grid to check whether smooth-scroll animations have settled.
+pub fn frame_quick_mae(a: &[u8], b: &[u8], width: u32, height: u32) -> f32 {
+    let w = width as usize;
+    let h = height as usize;
+    let stride = w * 4;
+    if w == 0 || h == 0 || a.len() != h * stride || b.len() != h * stride {
+        return 255.0;
+    }
+
     let left = ((w as f64) * 0.04) as usize;
-    let right = w.saturating_sub(24).max(left + 1);
-    let span = right - left;
-    let target = 96usize;
-    let step = (span / target).max(1);
-    (left..right).step_by(step).take(96).collect()
+    let right = w.saturating_sub(20).max(left + 1);
+    let col_step = ((right - left) / 32).max(1);
+    let row_step = (h / 24).max(1);
+
+    let mut sum = 0u64;
+    let mut samples = 0u64;
+    for y in (0..h).step_by(row_step) {
+        let row_base = y * stride;
+        for x in (left..right).step_by(col_step) {
+            let i = row_base + x * 4;
+            let d = (a[i] as i32 - b[i] as i32).unsigned_abs()
+                + (a[i + 1] as i32 - b[i + 1] as i32).unsigned_abs()
+                + (a[i + 2] as i32 - b[i + 2] as i32).unsigned_abs();
+            sum += d as u64;
+            samples += 3;
+        }
+    }
+
+    if samples == 0 {
+        0.0
+    } else {
+        (sum as f32) / (samples as f32)
+    }
 }
 
-/// Full-width row comparison returning `(mean_abs_diff_per_channel, changed_col_count)`.
-/// Does NOT discard differing columns so short/centered headings and narrow text are preserved.
+fn sampled_columns(w: usize) -> Vec<usize> {
+    let left = ((w as f64) * 0.02) as usize;
+    let right = w.saturating_sub(20).max(left + 1);
+    let span = right - left;
+    let step = (span / 128).max(1);
+    (left..right).step_by(step).take(128).collect()
+}
+
 fn full_row_mae(
     a: &[u8],
     b: &[u8],
@@ -227,8 +267,6 @@ fn full_row_mae(
     ((sum as f32) / ((cols.len() * 3) as f32), changed_cols)
 }
 
-/// Returns true if a row has visual texture/edges (min..max luminance spread >= 12),
-/// preventing uniform blank whitespace from being falsely treated as a sticky header or footer.
 fn row_has_texture(frame: &[u8], stride: usize, y: usize, cols: &[usize]) -> bool {
     if cols.is_empty() {
         return false;
@@ -249,7 +287,6 @@ fn row_has_texture(frame: &[u8], stride: usize, y: usize, cols: &[usize]) -> boo
     (max_lum - min_lum) >= 12
 }
 
-/// Measures horizontal detail energy (text/borders) along a row.
 fn row_energy(frame: &[u8], stride: usize, y: usize, cols: &[usize]) -> f32 {
     if cols.len() < 2 {
         return 0.0;
@@ -269,152 +306,90 @@ fn row_energy(frame: &[u8], stride: usize, y: usize, cols: &[usize]) -> f32 {
     (sum as f32) / ((cols.len() - 1) as f32)
 }
 
-fn strip_energy(frame: &[u8], stride: usize, y_start: usize, y_end: usize, cols: &[usize]) -> f32 {
-    if y_end <= y_start {
-        return 0.0;
-    }
-    let step = ((y_end - y_start) / 8).max(1);
-    let mut sum = 0f32;
-    let mut count = 0usize;
-    for y in (y_start..y_end).step_by(step) {
-        sum += row_energy(frame, stride, y, cols);
-        count += 1;
-    }
-    if count == 0 {
-        0.0
-    } else {
-        sum / (count as f32)
-    }
-}
-
-fn pick_best_energy_ref_end(
-    frame: &[u8],
-    stride: usize,
-    band_start: usize,
-    band_end: usize,
-    strip_h: usize,
-    cols: &[usize],
-) -> Option<usize> {
-    if band_end < band_start + strip_h {
-        return None;
-    }
-    let mut best_end = band_end;
-    let mut best_e = -1.0f32;
-    let step = (strip_h / 3).max(6);
-    let mut end = band_end;
-    while end >= band_start + strip_h {
-        let e = strip_energy(frame, stride, end - strip_h, end, cols);
-        if e > best_e {
-            best_e = e;
-            best_end = end;
-        }
-        if end < band_start + strip_h + step {
-            break;
-        }
-        end -= step;
-    }
-    Some(best_end)
-}
-
-fn full_strip_mae(
-    prev: &[u8],
-    curr: &[u8],
-    stride: usize,
-    prev_start: usize,
-    curr_start: usize,
-    strip_h: usize,
-    cols: &[usize],
-) -> f32 {
-    let row_step = if strip_h > 30 { 2 } else { 1 };
-    let mut sum = 0f32;
-    let mut rows = 0usize;
-    for r in (0..strip_h).step_by(row_step) {
-        sum += full_row_mae(prev, curr, stride, prev_start + r, curr_start + r, cols).0;
-        rows += 1;
-    }
-    if rows == 0 {
-        return 255.0;
-    }
-    sum / (rows as f32)
-}
-
-fn find_candidate_dy(
+/// Identifies columns that actually changed between `prev` and `curr` inside `[scroll_top..scroll_bottom)`
+/// so fixed webpage sidebars and floating corner widgets do not distort overlap scoring.
+fn select_active_columns(
     prev: &[u8],
     curr: &[u8],
     stride: usize,
     scroll_top: usize,
-    ref_end: usize,
-    strip_h: usize,
+    scroll_bottom: usize,
     cols: &[usize],
-) -> Option<usize> {
-    if ref_end < scroll_top + strip_h + 3 {
-        return None;
+) -> Vec<usize> {
+    if cols.is_empty() || scroll_bottom <= scroll_top {
+        return cols.to_vec();
     }
-    let ref_start = ref_end - strip_h;
-    let max_dy = ref_start.saturating_sub(scroll_top);
-    if max_dy < 3 {
-        return None;
-    }
+    let avail = scroll_bottom - scroll_top;
+    let step = (avail / 24).max(1);
+    let mut active = Vec::with_capacity(cols.len());
 
-    let mut best_dy = 3usize;
-    let mut best_mae = f32::MAX;
-    for dy in (3..=max_dy).step_by(2) {
-        let mae = full_strip_mae(prev, curr, stride, ref_start, ref_start - dy, strip_h, cols);
-        if mae < best_mae {
-            best_mae = mae;
-            best_dy = dy;
+    for &c in cols {
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        let mut y = scroll_top;
+        while y < scroll_bottom {
+            let i = y * stride + c * 4;
+            let d = (prev[i] as i32 - curr[i] as i32).unsigned_abs()
+                + (prev[i + 1] as i32 - curr[i + 1] as i32).unsigned_abs()
+                + (prev[i + 2] as i32 - curr[i + 2] as i32).unsigned_abs();
+            sum += d as u64;
+            count += 3;
+            y += step;
+        }
+        if count > 0 && (sum as f32) / (count as f32) >= 2.0 {
+            active.push(c);
         }
     }
 
-    let f_start = best_dy.saturating_sub(2).max(3);
-    let f_end = (best_dy + 2).min(max_dy);
-    for dy in f_start..=f_end {
-        let mae = full_strip_mae(prev, curr, stride, ref_start, ref_start - dy, strip_h, cols);
-        if mae < best_mae {
-            best_mae = mae;
-            best_dy = dy;
-        }
+    if active.len() >= 10 {
+        active
+    } else {
+        cols.to_vec()
     }
-
-    Some(best_dy)
 }
 
-/// Evaluates alignment across the ENTIRE vertical overlapping region `[scroll_top + dy .. scroll_bottom)`.
-/// Returns `(median_row_mae, mean_row_mae)` across up to 24 evenly spaced rows.
-/// Using full-width per-row MAE preserves sparse text, while taking the median across vertical rows
-/// ignores nested scrollable boxes, floating elements, or animations covering up to ~40% of height!
-fn verify_full_overlap(
+/// Evaluates texture-weighted MAE across up to `max_samples` evenly spaced rows in `[scroll_top + dy .. scroll_bottom)`.
+/// Also returns median per-row MAE so localized animations/ads do not break valid matches.
+fn score_overlap_dy(
     prev: &[u8],
     curr: &[u8],
     stride: usize,
     scroll_top: usize,
     scroll_bottom: usize,
     dy: usize,
-    cols: &[usize],
+    active_cols: &[usize],
+    energies: &[f32],
+    max_samples: usize,
 ) -> (f32, f32) {
     let ov_start = scroll_top + dy;
     if scroll_bottom <= ov_start + 4 {
         return (255.0, 255.0);
     }
     let ov_h = scroll_bottom - ov_start;
-    let step = (ov_h / 24).max(1);
-    let mut vals = [0f32; 26];
-    let mut count = 0usize;
-    let mut sum = 0f32;
+    let step = (ov_h / max_samples).max(1);
+
+    let mut weighted_sum = 0f32;
+    let mut weight_total = 0f32;
+    let mut row_vals = Vec::with_capacity(max_samples + 2);
+
     let mut y = ov_start;
-    while y < scroll_bottom && count < 26 {
-        let m = full_row_mae(prev, curr, stride, y, y - dy, cols).0;
-        vals[count] = m;
-        sum += m;
-        count += 1;
+    while y < scroll_bottom {
+        let m = full_row_mae(prev, curr, stride, y, y - dy, active_cols).0;
+        let w = if energies[y] >= 2.5 { 3.0f32 } else { 0.5f32 };
+        weighted_sum += m * w;
+        weight_total += w;
+        row_vals.push(m);
         y += step;
     }
-    if count == 0 {
+
+    if row_vals.is_empty() || weight_total <= 0.0 {
         return (255.0, 255.0);
     }
-    let slice = &mut vals[..count];
-    slice.select_nth_unstable_by(count / 2, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    (slice[count / 2], sum / (count as f32))
+
+    let mid = row_vals.len() / 2;
+    let (_, med, _) = row_vals
+        .select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    (weighted_sum / weight_total, *med)
 }
 
 pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> StitchOutcome {
@@ -428,9 +403,9 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
 
     let cols = sampled_columns(w);
 
-    // Quick 48-row full-width change check (sensitive even to narrow/sparse text lines)
+    // 1. Check if any visual content changed at all
     let mut changed_rows = 0usize;
-    let step_check = (h / 48).max(1);
+    let step_check = (h / 64).max(1);
     for y in (0..h).step_by(step_check) {
         let (mae, changed_cols) = full_row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols);
         if mae >= 1.2 || changed_cols >= 2 {
@@ -441,8 +416,8 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         return StitchOutcome::Unchanged;
     }
 
-    // Texture-aware sticky header detection (ignores pure blank margins)
-    let max_sticky_top = h / 4;
+    // 2. Texture-aware sticky header & footer detection (never locks blank whitespace margins)
+    let max_sticky_top = h / 3;
     let mut sticky_top = 0usize;
     for y in 0..max_sticky_top {
         let (mae, changed_cols) = full_row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols);
@@ -455,8 +430,7 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         }
     }
 
-    // Texture-aware sticky footer detection (blank bottom whitespace is NOT a sticky footer!)
-    let min_sticky_bottom_y = (h * 3) / 4;
+    let min_sticky_bottom_y = (h * 2) / 3;
     let mut sticky_bottom = 0usize;
     for y in (min_sticky_bottom_y..h).rev() {
         let (mae, changed_cols) = full_row_mae(&session.prev_frame, &curr_frame, stride, y, y, &cols);
@@ -478,80 +452,113 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         .saturating_sub(sticky_bottom + if sticky_bottom > 0 { 2 } else { 0 })
         .max(scroll_top + 24);
     let avail = scroll_bottom - scroll_top;
-    let strip_h = (avail / 6).clamp(24, 56).min(avail.saturating_sub(8));
-    if strip_h < 12 {
+
+    let min_overlap = (avail / 8).clamp(24, 80);
+    let max_dy = avail.saturating_sub(min_overlap);
+    if max_dy < 2 {
         return StitchOutcome::Unchanged;
     }
 
-    // Pick up to 3 high-energy candidate reference strips
-    let mut ref_ends = Vec::with_capacity(3);
-    if let Some(e1) = pick_best_energy_ref_end(
+    // 3. Active column masking & per-row energy weights
+    let active_cols = select_active_columns(
         &session.prev_frame,
+        &curr_frame,
         stride,
-        scroll_top + (avail * 2) / 3,
+        scroll_top,
         scroll_bottom,
-        strip_h,
         &cols,
-    ) {
-        ref_ends.push(e1);
-    }
-    if let Some(e2) = pick_best_energy_ref_end(
-        &session.prev_frame,
-        stride,
-        scroll_top + avail / 3,
-        scroll_top + (avail * 2) / 3,
-        strip_h,
-        &cols,
-    ) {
-        ref_ends.push(e2);
-    }
-    if ref_ends.iter().all(|&e| e + strip_h / 2 < scroll_bottom) {
-        ref_ends.push(scroll_bottom);
+    );
+
+    let mut energies = vec![0f32; h];
+    for y in scroll_top..scroll_bottom {
+        energies[y] = row_energy(&session.prev_frame, stride, y, &active_cols);
     }
 
-    let mut candidate_dys = Vec::with_capacity(3);
-    for ref_end in ref_ends {
-        if let Some(dy) = find_candidate_dy(
+    // 4. Stage 1 exhaustive coarse search (step=1 for small shifts <= 40px, step=2 above)
+    let mut candidates: Vec<(usize, f32)> = Vec::new();
+    let mut dy = 2usize;
+    while dy <= max_dy {
+        let (wmae, _med) = score_overlap_dy(
             &session.prev_frame,
             &curr_frame,
             stride,
             scroll_top,
-            ref_end,
-            strip_h,
-            &cols,
-        ) {
-            if !candidate_dys.iter().any(|&d: &usize| d.abs_diff(dy) <= 1) {
-                candidate_dys.push(dy);
+            scroll_bottom,
+            dy,
+            &active_cols,
+            &energies,
+            24,
+        );
+        candidates.push((dy, wmae));
+        dy += if dy < 40 { 1 } else { 2 };
+    }
+
+    if candidates.is_empty() {
+        return StitchOutcome::NoOverlap;
+    }
+
+    candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut top_dys: Vec<usize> = Vec::with_capacity(6);
+    for (cdy, _) in &candidates {
+        if top_dys.iter().all(|&existing| existing.abs_diff(*cdy) >= 3) {
+            top_dys.push(*cdy);
+            if top_dys.len() >= 6 {
+                break;
             }
         }
     }
 
-    if candidate_dys.is_empty() {
-        return StitchOutcome::NoOverlap;
-    }
-
-    let (_zero_med, zero_mean) =
-        verify_full_overlap(&session.prev_frame, &curr_frame, stride, scroll_top, scroll_bottom, 0, &cols);
-
+    // 5. Stage 2 fine refinement (dy +- 2) with dense 48-row verification
     let mut best_dy = 0usize;
+    let mut best_wmae = f32::MAX;
     let mut best_med = f32::MAX;
-    for dy in candidate_dys {
-        let (med, _mean) =
-            verify_full_overlap(&session.prev_frame, &curr_frame, stride, scroll_top, scroll_bottom, dy, &cols);
-        if med < best_med {
-            best_med = med;
-            best_dy = dy;
+
+    for cand_dy in top_dys {
+        let f_start = cand_dy.saturating_sub(2).max(2);
+        let f_end = (cand_dy + 2).min(max_dy);
+        for d in f_start..=f_end {
+            let (wmae, med) = score_overlap_dy(
+                &session.prev_frame,
+                &curr_frame,
+                stride,
+                scroll_top,
+                scroll_bottom,
+                d,
+                &active_cols,
+                &energies,
+                48,
+            );
+            if wmae < best_wmae {
+                best_wmae = wmae;
+                best_med = med;
+                best_dy = d;
+            }
         }
     }
 
-    let valid_match = best_dy >= 3
-        && (best_med <= 14.0 || (best_med <= 22.0 && best_med < zero_mean * 0.45))
-        && (best_med < zero_mean * 0.85 || zero_mean > 8.0);
+    let (zero_wmae, _) = score_overlap_dy(
+        &session.prev_frame,
+        &curr_frame,
+        stride,
+        scroll_top,
+        scroll_bottom,
+        0,
+        &active_cols,
+        &energies,
+        48,
+    );
+
+    let valid_match = best_dy >= 2
+        && (best_wmae <= 12.0 || (best_wmae <= 22.0 && best_wmae < zero_wmae * 0.45))
+        && best_wmae < zero_wmae * 0.78
+        && best_med <= 18.0;
+
     if !valid_match {
         return StitchOutcome::NoOverlap;
     }
 
-    // Check max height limit accounting for either trimming or flushing the previous footer boundary
+    // 6. Bridge scroll_bottom transitions so zero rows are lost at webpage top/bottom
     let trim_rows = session.committed_bottom_in_prev.saturating_sub(scroll_bottom);
     let flush_rows = scroll_bottom.saturating_sub(session.committed_bottom_in_prev);
     let curr_body_rows = (session.stitched_body.len() / stride)
@@ -562,7 +569,6 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
         return StitchOutcome::MaxHeightReached;
     }
 
-    // Bridge `scroll_bottom` changes cleanly when leaving a sticky/nested-scroll section
     if trim_rows > 0 {
         let new_len = session
             .stitched_body
@@ -591,6 +597,112 @@ pub fn stitch_frame(session: &mut LongshotSession, curr_frame: Vec<u8>) -> Stitc
 
     StitchOutcome::Stitched
 }
+
+pub fn scroll_probe_points(region: &LongshotRegion) -> [(i32, i32); 5] {
+    let w = region.width as i32;
+    let h = region.height as i32;
+    let min_x = region.abs_x + 12;
+    let max_x = (region.abs_x + w - 32).max(min_x);
+    let min_y = region.abs_y + 16;
+    let max_y = (region.abs_y + h - 16).max(min_y);
+
+    let clamp_pt = |x: i32, y: i32| (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
+
+    [
+        clamp_pt(region.abs_x + w / 2, region.abs_y + h / 2),
+        clamp_pt(region.abs_x + (w * 3) / 4, region.abs_y + h / 2),
+        clamp_pt(region.abs_x + w / 4, region.abs_y + (h * 2) / 3),
+        clamp_pt(region.abs_x + w / 2, region.abs_y + (h * 3) / 4),
+        clamp_pt(region.abs_x + w / 2, region.abs_y + h / 4),
+    ]
+}
+
+#[cfg(windows)]
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt).is_ok() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(windows)]
+pub fn set_cursor_pos(x: i32, y: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    unsafe {
+        let _ = SetCursorPos(x, y);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_cursor_pos(_x: i32, _y: i32) {}
+
+#[cfg(windows)]
+pub fn send_wheel_down(delta_notches: i32) {
+    use std::mem::size_of;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    };
+
+    let wheel_delta = (-120 * delta_notches.max(1)) as u32;
+    unsafe {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: wheel_delta,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn send_wheel_down(_delta_notches: i32) {}
+
+#[cfg(windows)]
+pub fn send_wheel_to_window_at(x: i32, y: i32, delta_notches: i32) {
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowThreadProcessId, PostMessageW, WindowFromPoint, WM_MOUSEWHEEL,
+    };
+
+    unsafe {
+        let hwnd = WindowFromPoint(POINT { x, y });
+        if hwnd.is_invalid() {
+            return;
+        }
+        let mut target_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+        if target_pid == 0 || target_pid == GetCurrentProcessId() {
+            return;
+        }
+        let wheel_delta = (-120 * delta_notches.max(1)) as i16;
+        let wparam = WPARAM(((wheel_delta as u16) as usize) << 16);
+        let lparam = LPARAM((((y as i16) as u16 as isize) << 16) | ((x as i16) as u16 as isize));
+        let _ = PostMessageW(hwnd, WM_MOUSEWHEEL, wparam, lparam);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn send_wheel_to_window_at(_x: i32, _y: i32, _delta_notches: i32) {}
 
 #[cfg(windows)]
 pub fn capture_region_rgba(abs_x: i32, abs_y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {

@@ -1,18 +1,21 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { Camera, Check, Download, Pause, Play, RotateCcw, X } from 'lucide-react'
+import { Camera, Pause, Play, RotateCcw } from 'lucide-react'
 import type { FC } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SelectionActionIcon } from '@/components/SelectionActionIcon'
 import { useConfig } from '@/hooks/useConfig'
 import { createTranslator } from '@/i18n'
+import { QqCheckIcon, QqCloseIcon, QqSaveIcon } from '@/windows/screenshot/qqIcons'
 
 interface LongshotProgressEvent {
   width: number
   height: number
   frameCount: number
+  autoScrolling: boolean
   capturing: boolean
+  reachedBottom: boolean
   maxHeightReached: boolean
   overlapWarning: boolean
   previewDataUrl: string
@@ -60,9 +63,9 @@ export const LongshotWindow: FC = () => {
     )
   }, [submitting])
 
-  const handleToggleCapturing = useCallback(() => {
-    if (!progress || submitting) return
-    void invoke('set_longshot_capturing', { capturing: !progress.capturing })
+  const handleToggleAutoScroll = useCallback(() => {
+    if (!progress || submitting || progress.maxHeightReached) return
+    void invoke('set_longshot_auto_scroll', { enabled: !progress.autoScrolling })
   }, [progress, submitting])
 
   const handleManualCapture = useCallback(() => {
@@ -128,7 +131,7 @@ export const LongshotWindow: FC = () => {
         handleCancel()
       } else if (e.key === ' ') {
         e.preventDefault()
-        handleToggleCapturing()
+        handleToggleAutoScroll()
       } else if (e.key === 'Enter') {
         e.preventDefault()
         handleCopyDone()
@@ -139,7 +142,7 @@ export const LongshotWindow: FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleCancel, handleToggleCapturing, handleCopyDone, handleSave])
+  }, [handleCancel, handleToggleAutoScroll, handleCopyDone, handleSave])
 
   const startDrag = (e: React.MouseEvent) => {
     if (e.button === 0 && (e.target as HTMLElement).closest('button') === null) {
@@ -147,10 +150,10 @@ export const LongshotWindow: FC = () => {
     }
   }
 
-  const isCapturing = Boolean(progress?.capturing)
-  const hasMultipleFrames = (progress?.frameCount ?? 0) > 1
+  const isAutoScrolling = Boolean(progress?.autoScrolling)
+  const isReachedBottom = Boolean(progress?.reachedBottom)
   const isMaxHeight = Boolean(progress?.maxHeightReached)
-  const hasOverlapWarn = isCapturing && Boolean(progress?.overlapWarning)
+  const hasOverlapWarn = Boolean(progress?.overlapWarning)
 
   const statusText = !progress
     ? t('longshot.readyHint')
@@ -158,47 +161,44 @@ export const LongshotWindow: FC = () => {
       ? t('longshot.maxHeight')
       : hasOverlapWarn
         ? t('longshot.overlapWarning')
-        : isCapturing
+        : isAutoScrolling
           ? t('longshot.capturingHint')
-          : hasMultipleFrames
-            ? t('longshot.pausedHint')
+          : isReachedBottom
+            ? t('longshot.reachedBottom')
             : t('longshot.readyHint')
 
-  const statusDotClass = isMaxHeight
-    ? 'bg-emerald-600'
-    : hasOverlapWarn
-      ? 'bg-amber-500 animate-pulse'
-      : isCapturing
-        ? 'bg-[#1677ff] animate-pulse'
-        : 'bg-zinc-400'
+  const statusDotClass =
+    isMaxHeight || isReachedBottom
+      ? 'bg-[#059669]'
+      : hasOverlapWarn
+        ? 'bg-amber-500 animate-pulse'
+        : isAutoScrolling
+          ? 'bg-[#059669] animate-pulse'
+          : 'bg-zinc-400'
 
   const statusBarClass = hasOverlapWarn
     ? 'border-amber-300 bg-amber-50 text-amber-900'
-    : 'border-zinc-200 bg-zinc-50 text-zinc-800'
+    : 'border-zinc-200 bg-zinc-50 text-zinc-700'
 
-  const primaryBtnLabel = isCapturing
-    ? t('longshot.pause')
-    : hasMultipleFrames
-      ? t('longshot.resume')
-      : t('longshot.start')
+  const primaryBtnLabel = isAutoScrolling ? t('longshot.pause') : t('longshot.start')
 
   const iconBtnClass =
-    'flex size-8 cursor-pointer items-center justify-center rounded-md border border-zinc-200 bg-white text-black transition-colors hover:border-zinc-400 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40'
+    'flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[#2c313a] transition-colors hover:bg-[#f0f2f5] hover:text-[#111827] disabled:cursor-not-allowed disabled:opacity-40'
 
   return (
     <div className="h-screen w-screen bg-transparent p-1 select-none">
-      <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-zinc-300 bg-white text-black shadow-[0_14px_40px_rgba(0,0,0,0.32)]">
-        {/* Draggable White Header with Black Text */}
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-zinc-300 bg-white text-[#2c313a] shadow-[0_14px_40px_rgba(0,0,0,0.32)]">
+        {/* Draggable White Header */}
         <div
           onMouseDown={startDrag}
-          className="flex h-11 shrink-0 cursor-move items-center justify-between border-b border-zinc-200 bg-white px-4 text-black"
+          className="flex h-11 shrink-0 cursor-move items-center justify-between border-b border-zinc-200 bg-white px-4"
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-sm font-semibold text-black">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#111827]">
               <span className={`size-2 shrink-0 rounded-full ${statusDotClass}`} />
               <span>{t('longshot.title')}</span>
               {progress && (
-                <span className="font-mono text-xs font-normal text-zinc-600">
+                <span className="text-xs font-normal tabular-nums text-zinc-500">
                   {progress.width} × {progress.height} · {progress.frameCount} {t('longshot.frames')}
                 </span>
               )}
@@ -209,9 +209,9 @@ export const LongshotWindow: FC = () => {
             disabled={submitting}
             onClick={handleCancel}
             title={t('screenshot.cancel')}
-            className="flex size-7 cursor-pointer items-center justify-center rounded-md border border-zinc-200 bg-white text-black transition-colors hover:border-zinc-400 hover:bg-zinc-100"
+            className="flex size-8 cursor-pointer items-center justify-center rounded-[6px] text-[#2c313a] transition-colors hover:bg-[#f0f2f5] hover:text-[#111827]"
           >
-            <X size={15} />
+            <QqCloseIcon size={18} />
           </button>
         </div>
 
@@ -236,32 +236,21 @@ export const LongshotWindow: FC = () => {
           )}
         </div>
 
-        {/* White Background & Black Icons Toolbar */}
-        <div className="flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3 py-2 text-black">
+        {/* Unified Action Toolbar */}
+        <div className="flex min-h-[50px] shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3 py-2 text-[#2c313a]">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={submitting || !progress || isMaxHeight}
-              onClick={handleToggleCapturing}
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-semibold whitespace-nowrap text-black transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                isCapturing
-                  ? 'border-zinc-500 bg-zinc-100 hover:bg-zinc-200'
-                  : 'border-zinc-800 bg-white hover:bg-zinc-100'
+              onClick={handleToggleAutoScroll}
+              className={`inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border px-3 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                isAutoScrolling
+                  ? 'border-[#059669] bg-[#059669]/12 text-[#059669] hover:bg-[#059669]/18'
+                  : 'border-zinc-300 bg-white text-[#2c313a] hover:bg-[#f0f2f5] hover:text-[#111827]'
               }`}
             >
-              {isCapturing ? <Pause size={14} className="text-black" /> : <Play size={14} className="text-black" />}
+              {isAutoScrolling ? <Pause size={16} strokeWidth={1.9} /> : <Play size={16} strokeWidth={1.9} />}
               <span>{primaryBtnLabel}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={submitting || !progress || isMaxHeight}
-              onClick={handleManualCapture}
-              title={t('longshot.manualCapture')}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-black transition-colors hover:border-zinc-500 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Camera size={13} className="text-black" />
-              <span>{t('longshot.manualCapture')}</span>
             </button>
 
             <button
@@ -269,14 +258,27 @@ export const LongshotWindow: FC = () => {
               disabled={submitting || !progress}
               onClick={handleReset}
               title={t('longshot.reset')}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-black transition-colors hover:border-zinc-500 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-zinc-300 bg-white px-3 text-sm font-medium whitespace-nowrap text-[#2c313a] transition-colors hover:bg-[#f0f2f5] hover:text-[#111827] disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <RotateCcw size={13} className="text-black" />
+              <RotateCcw size={16} strokeWidth={1.9} />
               <span>{t('longshot.reset')}</span>
             </button>
+
+            {hasOverlapWarn && (
+              <button
+                type="button"
+                disabled={submitting || !progress || isMaxHeight}
+                onClick={handleManualCapture}
+                title={t('longshot.manualCapture')}
+                className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-amber-300 bg-amber-50 px-3 text-sm font-medium whitespace-nowrap text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Camera size={16} strokeWidth={1.9} />
+                <span>{t('longshot.manualCapture')}</span>
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {BUILTIN_VISION_ACTIONS.map((item) => {
               const label = t(item.labelKey)
               return (
@@ -288,12 +290,12 @@ export const LongshotWindow: FC = () => {
                   onClick={() => handleVisionAction(item.id, label, item.icon)}
                   className={iconBtnClass}
                 >
-                  <SelectionActionIcon name={item.icon} size={15} className="text-black" />
+                  <SelectionActionIcon name={item.icon} size={20} strokeWidth={1.85} />
                 </button>
               )
             })}
 
-            <div className="mx-0.5 h-5 w-px bg-zinc-200" />
+            <div className="mx-1 h-[20px] w-px bg-[#e4e7ed]" />
 
             <button
               type="button"
@@ -302,7 +304,7 @@ export const LongshotWindow: FC = () => {
               title={t('screenshot.save')}
               className={iconBtnClass}
             >
-              <Download size={15} className="text-black" />
+              <QqSaveIcon size={20} />
             </button>
 
             <button
@@ -312,7 +314,7 @@ export const LongshotWindow: FC = () => {
               title={t('screenshot.cancel')}
               className={iconBtnClass}
             >
-              <X size={16} strokeWidth={2.1} className="text-black" />
+              <QqCloseIcon size={20} />
             </button>
 
             <button
@@ -322,7 +324,7 @@ export const LongshotWindow: FC = () => {
               title={t('screenshot.done')}
               className={iconBtnClass}
             >
-              <Check size={17} strokeWidth={2.4} className="text-black" />
+              <QqCheckIcon size={20} />
             </button>
           </div>
         </div>

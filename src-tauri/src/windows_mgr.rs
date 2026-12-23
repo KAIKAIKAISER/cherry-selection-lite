@@ -245,8 +245,8 @@ unsafe extern "system" fn longshot_border_wnd_proc(
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            // #1a9cff (QQ azure blue) in Win32 COLORREF (0x00BBGGRR)
-            let brush = CreateSolidBrush(COLORREF(0x00FF_9C1A));
+            // #059669 (brand emerald) in Win32 COLORREF (0x00BBGGRR)
+            let brush = CreateSolidBrush(COLORREF(0x0069_9605));
             if !brush.is_invalid() {
                 let _ = FillRect(hdc, &rc, brush);
                 let _ = DeleteObject(HGDIOBJ(brush.0));

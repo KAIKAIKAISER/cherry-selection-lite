@@ -75,10 +75,13 @@ const DRAW_TOOLS: Array<{
 ]
 
 const SIZE_OPTIONS: Array<{ id: StrokeSize; dotPx: number; labelKey: TranslationKey }> = [
-  { id: 'sm', dotPx: 6, labelKey: 'screenshot.sizeSmall' },
-  { id: 'md', dotPx: 9, labelKey: 'screenshot.sizeMedium' },
-  { id: 'lg', dotPx: 13, labelKey: 'screenshot.sizeLarge' },
+  { id: 'sm', dotPx: 7, labelKey: 'screenshot.sizeSmall' },
+  { id: 'md', dotPx: 10, labelKey: 'screenshot.sizeMedium' },
+  { id: 'lg', dotPx: 14, labelKey: 'screenshot.sizeLarge' },
 ]
+
+const BASE_BTN_CLASS =
+  'flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[#2c313a] transition-colors hover:bg-[#f0f2f5] hover:text-[#111827] disabled:cursor-not-allowed disabled:opacity-40'
 
 export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
   rect,
@@ -104,8 +107,8 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
   const subBarRef = useRef<HTMLDivElement>(null)
   const toolBtnRefs = useRef<Partial<Record<DrawTool, HTMLButtonElement | null>>>({})
 
-  const [barSize, setBarSize] = useState({ width: 470, height: 36 })
-  const [subBarWidth, setSubBarWidth] = useState(290)
+  const [barSize, setBarSize] = useState({ width: 640, height: 44 })
+  const [subBarWidth, setSubBarWidth] = useState(320)
   const [toolCenterX, setToolCenterX] = useState<number | null>(null)
   const [hoveredTip, setHoveredTip] = useState<{ label: string; centerX: number } | null>(null)
 
@@ -172,7 +175,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
     const minLeft = 6 - layout.left
     const maxLeft = layout.vw - 6 - subBarWidth - layout.left
     const clampedLeft = Math.max(minLeft, Math.min(idealLeft, maxLeft))
-    const caretLeft = Math.max(12, Math.min(anchorX - clampedLeft, subBarWidth - 12))
+    const caretLeft = Math.max(14, Math.min(anchorX - clampedLeft, subBarWidth - 14))
     return { left: clampedLeft, caretLeft }
   }, [toolCenterX, subBarWidth, layout.left, layout.vw])
 
@@ -184,16 +187,16 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
   }
   const clearTip = () => setHoveredTip(null)
 
-  const popoverOffsetClass = layout.popoverAbove ? 'bottom-full mb-[7px]' : 'top-full mt-[7px]'
+  const popoverOffsetClass = layout.popoverAbove ? 'bottom-full mb-[8px]' : 'top-full mt-[8px]'
 
   // Place tooltip opposite the active style sub-bar so they never overlap
   let tipAbove = true
   if (panelTool) {
     tipAbove = !layout.popoverAbove
-    if (tipAbove && layout.top < 32) tipAbove = false
-    if (!tipAbove && layout.top + barSize.height + 32 > window.innerHeight) tipAbove = true
+    if (tipAbove && layout.top < 36) tipAbove = false
+    if (!tipAbove && layout.top + barSize.height + 36 > window.innerHeight) tipAbove = true
   } else {
-    tipAbove = layout.top >= 32
+    tipAbove = layout.top >= 36
   }
   const tipOffsetClass = tipAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
 
@@ -207,13 +210,13 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
             type="button"
             title={t(opt.labelKey)}
             onClick={() => onChangeStyle({ size: opt.id })}
-            className={`flex size-[22px] cursor-pointer items-center justify-center rounded-[3px] transition-colors ${
-              selected ? 'bg-[#e8f4ff] ring-1 ring-[#1a9cff]/50' : 'hover:bg-[#f1f3f6]'
+            className={`flex size-[26px] cursor-pointer items-center justify-center rounded-[5px] transition-colors ${
+              selected ? 'bg-[#059669]/12 ring-1 ring-[#059669]/50' : 'hover:bg-[#f0f2f5]'
             }`}
           >
             <span
               style={{ width: opt.dotPx, height: opt.dotPx }}
-              className={`rounded-full ${selected ? 'bg-[#1a9cff]' : 'bg-[#5f6368]'}`}
+              className={`rounded-full ${selected ? 'bg-[#059669]' : 'bg-[#5f6368]'}`}
             />
           </button>
         )
@@ -222,7 +225,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
   )
 
   const renderPalette = () => (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-1.5">
       {QQ_PALETTE.map((color) => {
         const selected = toolStyle.color === color
         return (
@@ -231,9 +234,9 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
             type="button"
             aria-label={color}
             onClick={() => onChangeStyle({ color })}
-            className={`size-[16px] cursor-pointer rounded-[2px] border transition-transform hover:scale-110 ${
+            className={`size-[18px] cursor-pointer rounded-[3px] border transition-transform hover:scale-110 ${
               selected
-                ? 'scale-105 border-[#1a9cff] ring-1 ring-[#1a9cff]'
+                ? 'scale-105 border-[#059669] ring-1 ring-[#059669]'
                 : 'border-black/25'
             }`}
             style={{ backgroundColor: color }}
@@ -248,25 +251,9 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
       ref={barRef}
       data-screenshot-bar="true"
       style={{ left: layout.left, top: layout.top }}
-      className="fixed z-30 flex h-[36px] flex-nowrap cursor-default items-center gap-[2px] rounded-[4px] border border-[#d6dbe3] bg-white px-1.5 text-[#3c4043] shadow-[0_4px_16px_rgba(0,0,0,0.20)]"
+      className="fixed z-30 flex h-[44px] flex-nowrap cursor-default items-center gap-1 rounded-[8px] border border-[#d6dbe3] bg-white px-2 text-[#2c313a] shadow-[0_6px_20px_rgba(0,0,0,0.20)]"
     >
-      {/* 1. Long Screenshot (at front) */}
-      <button
-        type="button"
-        disabled={submitting}
-        aria-label={t('screenshot.longshot')}
-        onMouseEnter={(e) => showTip(e, t('screenshot.longshot'))}
-        onMouseLeave={clearTip}
-        onClick={onStartLongshot}
-        className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#1a9cff] transition-colors hover:bg-[#e8f4ff] disabled:cursor-not-allowed disabled:opacity-45"
-      >
-        <QqLongshotIcon size={16} />
-      </button>
-
-      {/* 2. Divider */}
-      <div className="mx-1 h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
-
-      {/* 3. 7 Draw Tools */}
+      {/* 1. 7 Draw Tools */}
       {DRAW_TOOLS.map((tool) => {
         const Icon = tool.icon
         const isActive = activeTool === tool.id
@@ -283,18 +270,18 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
             onMouseEnter={(e) => showTip(e, label)}
             onMouseLeave={clearTip}
             onClick={() => onSelectTool(tool.id)}
-            className={`flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               isActive
-                ? 'bg-[#e8f4ff] text-[#1a9cff]'
-                : 'text-[#3c4043] hover:bg-[#f1f3f6]'
+                ? 'bg-[#059669]/12 text-[#059669]'
+                : 'text-[#2c313a] hover:bg-[#f0f2f5] hover:text-[#111827]'
             }`}
           >
-            <Icon size={16} />
+            <Icon size={20} />
           </button>
         )
       })}
 
-      {/* 4. Undo & Redo */}
+      {/* 2. Undo & Redo */}
       <button
         type="button"
         disabled={submitting || !canUndo}
@@ -302,9 +289,9 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
         onMouseEnter={(e) => showTip(e, t('screenshot.tool.undo'))}
         onMouseLeave={clearTip}
         onClick={onUndo}
-        className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#3c4043] transition-colors hover:bg-[#f1f3f6] disabled:cursor-not-allowed disabled:opacity-35"
+        className={BASE_BTN_CLASS}
       >
-        <QqUndoIcon size={16} />
+        <QqUndoIcon size={20} />
       </button>
 
       <button
@@ -314,15 +301,15 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
         onMouseEnter={(e) => showTip(e, t('screenshot.tool.redo'))}
         onMouseLeave={clearTip}
         onClick={onRedo}
-        className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#3c4043] transition-colors hover:bg-[#f1f3f6] disabled:cursor-not-allowed disabled:opacity-35"
+        className={BASE_BTN_CLASS}
       >
-        <QqRedoIcon size={16} />
+        <QqRedoIcon size={20} />
       </button>
 
-      {/* 5. Divider */}
-      <div className="mx-1 h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
+      {/* 3. Divider */}
+      <div className="mx-1 h-[20px] w-px shrink-0 bg-[#e4e7ed]" />
 
-      {/* 6. Built-in Vision Actions + Custom Actions ALL inline */}
+      {/* 4. Built-in Vision Actions + Custom Actions ALL inline */}
       {BUILTIN_VISION_ACTIONS.map((item) => {
         const label = t(item.labelKey)
         return (
@@ -341,9 +328,9 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                 icon: item.icon,
               })
             }
-            className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#10b981] transition-colors hover:bg-[#ecfdf5] disabled:cursor-not-allowed disabled:opacity-45"
+            className={BASE_BTN_CLASS}
           >
-            <SelectionActionIcon name={item.icon} size={15} />
+            <SelectionActionIcon name={item.icon} size={20} strokeWidth={1.85} />
           </button>
         )
       })}
@@ -367,16 +354,28 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
               modelId: item.model?.modelId,
             })
           }
-          className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#10b981] transition-colors hover:bg-[#ecfdf5] disabled:cursor-not-allowed disabled:opacity-45"
+          className={BASE_BTN_CLASS}
         >
-          <SelectionActionIcon name={item.icon} size={15} />
+          <SelectionActionIcon name={item.icon} size={20} strokeWidth={1.85} />
         </button>
       ))}
 
-      {/* 7. Divider */}
-      <div className="mx-1 h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
+      {/* 5. Divider */}
+      <div className="mx-1 h-[20px] w-px shrink-0 bg-[#e4e7ed]" />
 
-      {/* 8. Save, Cancel, Finish */}
+      {/* 6. Long Screenshot (NOT first), Save, Cancel, Finish */}
+      <button
+        type="button"
+        disabled={submitting}
+        aria-label={t('screenshot.longshot')}
+        onMouseEnter={(e) => showTip(e, t('screenshot.longshot'))}
+        onMouseLeave={clearTip}
+        onClick={onStartLongshot}
+        className={BASE_BTN_CLASS}
+      >
+        <QqLongshotIcon size={20} />
+      </button>
+
       <button
         type="button"
         disabled={submitting}
@@ -384,9 +383,9 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
         onMouseEnter={(e) => showTip(e, t('screenshot.save'))}
         onMouseLeave={clearTip}
         onClick={onSave}
-        className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#3c4043] transition-colors hover:bg-[#f1f3f6] disabled:cursor-not-allowed disabled:opacity-45"
+        className={BASE_BTN_CLASS}
       >
-        <QqSaveIcon size={16} />
+        <QqSaveIcon size={20} />
       </button>
 
       <button
@@ -396,9 +395,9 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
         onMouseEnter={(e) => showTip(e, t('screenshot.cancel'))}
         onMouseLeave={clearTip}
         onClick={onCancel}
-        className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#e53935] transition-colors hover:bg-[#fdecec] disabled:cursor-not-allowed disabled:opacity-45"
+        className={BASE_BTN_CLASS}
       >
-        <QqCloseIcon size={16} />
+        <QqCloseIcon size={20} />
       </button>
 
       <button
@@ -408,35 +407,35 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
         onMouseEnter={(e) => showTip(e, t('screenshot.done'))}
         onMouseLeave={clearTip}
         onClick={onCopyDone}
-        className="flex size-[28px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-[#07c160] transition-colors hover:bg-[#e8f8ef] disabled:cursor-not-allowed disabled:opacity-45"
+        className={BASE_BTN_CLASS}
       >
-        <QqCheckIcon size={16} />
+        <QqCheckIcon size={20} />
       </button>
 
       {/* Instant Hover Tooltip */}
       {hoveredTip && (
         <div
           style={{ left: hoveredTip.centerX }}
-          className={`pointer-events-none absolute ${tipOffsetClass} z-40 -translate-x-1/2 rounded-[4px] bg-[#1e2229]/95 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white shadow-md`}
+          className={`pointer-events-none absolute ${tipOffsetClass} z-40 -translate-x-1/2 rounded-[5px] bg-[#1e2229]/95 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-white shadow-md`}
         >
           {hoveredTip.label}
         </div>
       )}
 
-      {/* Attached QQ Secondary Sub-bar with Pointer Caret */}
+      {/* Attached Secondary Sub-bar with Pointer Caret */}
       {panelTool && (
         <div
           ref={subBarRef}
           style={{ left: subBarLayout.left }}
-          className={`absolute ${popoverOffsetClass} flex h-[34px] items-center gap-2 rounded-[4px] border border-[#d6dbe3] bg-white px-2.5 whitespace-nowrap shadow-[0_4px_14px_rgba(0,0,0,0.18)]`}
+          className={`absolute ${popoverOffsetClass} flex h-[40px] items-center gap-2.5 rounded-[8px] border border-[#d6dbe3] bg-white px-3 whitespace-nowrap shadow-[0_6px_18px_rgba(0,0,0,0.18)]`}
         >
           {/* Pointer Caret */}
           <span
             style={{ left: subBarLayout.caretLeft }}
-            className={`pointer-events-none absolute size-2 -translate-x-1/2 rotate-45 bg-white ${
+            className={`pointer-events-none absolute size-2.5 -translate-x-1/2 rotate-45 bg-white ${
               layout.popoverAbove
-                ? '-bottom-[4.5px] border-r border-b border-[#d6dbe3]'
-                : '-top-[4.5px] border-t border-l border-[#d6dbe3]'
+                ? '-bottom-[5px] border-r border-b border-[#d6dbe3]'
+                : '-top-[5px] border-t border-l border-[#d6dbe3]'
             }`}
           />
 
@@ -446,7 +445,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
             panelTool === 'step') && (
             <>
               {renderSizeDots()}
-              <div className="h-[16px] w-px shrink-0 bg-[#e4e7ed]" />
+              <div className="h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
               {renderPalette()}
             </>
           )}
@@ -461,15 +460,15 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                 onClick={() =>
                   onChangeStyle({ brushHighlighter: !toolStyle.brushHighlighter })
                 }
-                className={`flex size-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] transition-colors ${
+                className={`flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-colors ${
                   toolStyle.brushHighlighter
-                    ? 'bg-[#e8f4ff] text-[#1a9cff] ring-1 ring-[#1a9cff]/40'
-                    : 'text-[#3c4043] hover:bg-[#f1f3f6]'
+                    ? 'bg-[#059669]/12 text-[#059669] ring-1 ring-[#059669]/40'
+                    : 'text-[#2c313a] hover:bg-[#f0f2f5]'
                 }`}
               >
-                <QqHighlighterIcon size={15} />
+                <QqHighlighterIcon size={18} />
               </button>
-              <div className="h-[16px] w-px shrink-0 bg-[#e4e7ed]" />
+              <div className="h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
               {renderPalette()}
             </>
           )}
@@ -482,31 +481,31 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                   title={t('screenshot.mosaicMode.pixel')}
                   aria-label={t('screenshot.mosaicMode.pixel')}
                   onClick={() => onChangeStyle({ mosaicMode: 'pixel' })}
-                  className={`flex size-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] transition-colors ${
+                  className={`flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-colors ${
                     toolStyle.mosaicMode === 'pixel'
-                      ? 'bg-[#e8f4ff] text-[#1a9cff] ring-1 ring-[#1a9cff]/40'
-                      : 'text-[#3c4043] hover:bg-[#f1f3f6]'
+                      ? 'bg-[#059669]/12 text-[#059669] ring-1 ring-[#059669]/40'
+                      : 'text-[#2c313a] hover:bg-[#f0f2f5]'
                   }`}
                 >
-                  <QqMosaicIcon size={15} />
+                  <QqMosaicIcon size={18} />
                 </button>
                 <button
                   type="button"
                   title={t('screenshot.mosaicMode.blur')}
                   aria-label={t('screenshot.mosaicMode.blur')}
                   onClick={() => onChangeStyle({ mosaicMode: 'blur' })}
-                  className={`flex size-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] transition-colors ${
+                  className={`flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] transition-colors ${
                     toolStyle.mosaicMode === 'blur'
-                      ? 'bg-[#e8f4ff] text-[#1a9cff] ring-1 ring-[#1a9cff]/40'
-                      : 'text-[#3c4043] hover:bg-[#f1f3f6]'
+                      ? 'bg-[#059669]/12 text-[#059669] ring-1 ring-[#059669]/40'
+                      : 'text-[#2c313a] hover:bg-[#f0f2f5]'
                   }`}
                 >
-                  <QqBlurIcon size={15} />
+                  <QqBlurIcon size={18} />
                 </button>
               </div>
               {renderSizeDots()}
-              <div className="h-[16px] w-px shrink-0 bg-[#e4e7ed]" />
-              <label className="flex items-center gap-1.5 text-[11px] text-[#5f6368]">
+              <div className="h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
+              <label className="flex items-center gap-2 text-xs text-[#4b5563]">
                 <span>{t('screenshot.blurIntensity')}</span>
                 <input
                   type="range"
@@ -516,7 +515,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                   onChange={(e) =>
                     onChangeStyle({ mosaicIntensity: Number(e.target.value) })
                   }
-                  className="h-1.5 w-[72px] cursor-pointer accent-[#1a9cff]"
+                  className="h-1.5 w-[76px] cursor-pointer accent-[#059669]"
                 />
               </label>
             </>
@@ -529,7 +528,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                 title={t('screenshot.fontSize')}
                 value={toolStyle.fontSize}
                 onChange={(e) => onChangeStyle({ fontSize: Number(e.target.value) })}
-                className="h-[24px] cursor-pointer rounded-[3px] border border-[#d6dbe3] bg-white px-1.5 text-[11px] font-medium text-[#3c4043] outline-none focus:border-[#1a9cff]"
+                className="h-[28px] cursor-pointer rounded-[5px] border border-[#d6dbe3] bg-white px-2 text-xs font-medium text-[#2c313a] outline-none focus:border-[#059669]"
               >
                 {QQ_FONT_SIZES.map((sz) => (
                   <option key={sz} value={sz}>
@@ -537,7 +536,7 @@ export const ScreenshotToolbar: FC<ScreenshotToolbarProps> = ({
                   </option>
                 ))}
               </select>
-              <div className="h-[16px] w-px shrink-0 bg-[#e4e7ed]" />
+              <div className="h-[18px] w-px shrink-0 bg-[#e4e7ed]" />
               {renderPalette()}
             </>
           )}
